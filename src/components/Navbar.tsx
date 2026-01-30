@@ -29,7 +29,7 @@ export default function Navbar() {
     return (
         <>
             <nav className="fixed top-0 left-0 right-0 h-14 md:h-16 bg-[var(--bg-card)] border-b border-[var(--border-primary)] z-50 px-4 md:px-8">
-                <div className="max-w-7xl mx-auto h-full flex items-center justify-between">
+                <div className="max-w-[1400px] mx-auto h-full flex items-center justify-between">
                     {/* Left side: Hamburger + Logo */}
                     <div className="flex items-center gap-3 md:gap-8">
                         {/* Mobile hamburger button */}
@@ -63,19 +63,22 @@ export default function Navbar() {
                         </Link>
 
                         {/* Desktop navigation */}
-                        <div className="hidden md:flex items-center gap-1">
+                        <div className="hidden md:flex items-center gap-1 h-full">
                             {navItems.map((item) => {
                                 const Icon = item.icon;
-                                const isActive = pathname === item.href;
+                                const isActive = pathname === item.href || pathname.startsWith(item.href + "/");
                                 return (
                                     <Link
                                         key={item.href}
                                         href={item.href}
-                                        className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
-                                            isActive
-                                                ? "bg-[var(--accent-bg)] text-[var(--accent-primary)]"
-                                                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-tertiary)]"
-                                        }`}
+                                        className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-colors hover:bg-[var(--bg-tertiary)]"
+                                        style={isActive ? {
+                                            backgroundColor: 'var(--bg-tertiary)',
+                                            color: 'var(--text-primary)',
+                                            fontWeight: 600
+                                        } : {
+                                            color: 'var(--text-secondary)'
+                                        }}
                                     >
                                         <Icon size={18} />
                                         {item.name}
@@ -133,17 +136,20 @@ export default function Navbar() {
                 <div className="p-4 space-y-1">
                     {navItems.map((item) => {
                         const Icon = item.icon;
-                        const isActive = pathname === item.href;
+                        const isActive = pathname === item.href || pathname.startsWith(item.href + "/");
                         return (
                             <Link
                                 key={item.href}
                                 href={item.href}
                                 onClick={handleNavClick}
-                                className={`flex items-center gap-3 px-4 py-3 rounded-lg text-base font-medium transition-colors ${
-                                    isActive
-                                        ? "bg-[var(--accent-bg)] text-[var(--accent-primary)]"
-                                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-tertiary)]"
-                                }`}
+                                className="flex items-center gap-3 px-4 py-3 rounded-lg text-base font-medium transition-colors hover:bg-[var(--bg-tertiary)]"
+                                style={isActive ? {
+                                    backgroundColor: 'var(--bg-tertiary)',
+                                    color: 'var(--text-primary)',
+                                    fontWeight: 600
+                                } : {
+                                    color: 'var(--text-secondary)'
+                                }}
                             >
                                 <Icon size={20} />
                                 {item.name}
