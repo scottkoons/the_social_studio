@@ -158,8 +158,8 @@ export function generateBufferCsv(
             continue;
         }
 
-        // Use caption only (hashtags go in Tags column if needed)
-        const text = platformData.caption;
+        // Build text with caption and hashtags
+        const text = buildBufferText(platformData.caption, platformData.hashtags || []);
 
         // Get platform-specific posting time - generate if missing
         const postingTime = platform === "instagram"
