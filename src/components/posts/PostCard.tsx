@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import Image from "next/image";
-import { Instagram, Facebook, Edit2, Image as ImageIcon, FileText, Layers, ZoomIn, X } from "lucide-react";
+import { Instagram, Facebook, Edit2, Image as ImageIcon, FileText, Layers, ZoomIn, X, AlignLeft, Clock } from "lucide-react";
 import StatusDot from "@/components/ui/StatusDot";
 import Tooltip from "@/components/ui/Tooltip";
 import { PostDay, getPostDocId } from "@/lib/types";
@@ -125,8 +125,10 @@ export default function PostCard({
     fetchImage();
   }, [post.imageAssetId, post.imageUrl, workspaceId]);
 
-  // Get preview text (first line of IG caption or starter text)
-  const previewText = post.ai?.ig?.caption?.split("\n")[0] || post.starterText || "";
+  // Get preview text (first line of IG caption, or FB caption if no IG)
+  const igCaption = post.ai?.ig?.caption?.split("\n")[0] || "";
+  const fbCaption = post.ai?.fb?.caption?.split("\n")[0] || "";
+  const previewText = igCaption || fbCaption || "";
 
   // Lightbox modal (shared by both variants)
   const lightboxModal = showLightbox && imageUrl && (
@@ -223,14 +225,19 @@ export default function PostCard({
         {/* Date & Time */}
         <div className="w-28 flex-shrink-0">
           <div className="text-sm font-medium text-[var(--text-primary)]">
-            {new Date(post.date + "T12:00:00").toLocaleDateString("en-US", {
+            {post.date ? new Date(post.date + "T12:00:00").toLocaleDateString("en-US", {
               weekday: "short",
               month: "short",
               day: "numeric",
-            })}
+            }) : "Unscheduled"}
           </div>
-          <div className="text-xs text-[var(--text-tertiary)]">
-            {formatTimeForDisplay(post.postingTimeIg || post.postingTime || "12:00")}
+          <div className="text-xs text-[var(--text-tertiary)] flex items-center gap-1">
+            <Clock className="w-3 h-3" />
+            {post.postingTimeIg || post.postingTimeFb || post.postingTime ? (
+              formatTimeForDisplay(post.postingTimeIg || post.postingTimeFb || post.postingTime || "12:00")
+            ) : (
+              <span className="text-[var(--text-muted)] italic">Pending</span>
+            )}
           </div>
         </div>
 
@@ -258,13 +265,17 @@ export default function PostCard({
           </Tooltip>
         )}
 
-        {/* Platforms */}
+        {/* Platforms - colored when has content */}
         <div className="flex items-center gap-1.5 flex-shrink-0">
+          {/* Starter text indicator - always visible, lit when has text */}
+          <Tooltip content={post.starterText ? "Has starter/guidance text" : "No starter text"}>
+            <AlignLeft className={`w-4 h-4 cursor-help ${post.starterText ? "text-amber-500" : "text-[var(--text-muted)]"}`} />
+          </Tooltip>
           {(!post.platform || post.platform === "instagram") && (
-            <Instagram className="w-4 h-4 text-[var(--text-muted)]" />
+            <Instagram className={`w-4 h-4 ${post.ai?.ig?.caption ? "text-pink-500" : "text-[var(--text-muted)]"}`} />
           )}
           {(!post.platform || post.platform === "facebook") && (
-            <Facebook className="w-4 h-4 text-[var(--text-muted)]" />
+            <Facebook className={`w-4 h-4 ${post.ai?.fb?.caption ? "text-blue-500" : "text-[var(--text-muted)]"}`} />
           )}
         </div>
 
@@ -329,11 +340,11 @@ export default function PostCard({
           {/* Date & Status row */}
           <div className="flex items-center justify-between gap-2 mb-1">
             <span className="text-sm font-medium text-[var(--text-primary)]">
-              {new Date(post.date + "T12:00:00").toLocaleDateString("en-US", {
+              {post.date ? new Date(post.date + "T12:00:00").toLocaleDateString("en-US", {
                 weekday: "short",
                 month: "short",
                 day: "numeric",
-              })}
+              }) : "Unscheduled"}
             </span>
             <div className="flex items-center gap-1.5">
               <StatusDot status={getStatusDotStatus(post.status)} size="sm" />
@@ -348,11 +359,23 @@ export default function PostCard({
 
           {/* Bottom row: time, mode, platforms */}
           <div className="flex items-center gap-2 mt-1.5 text-xs text-[var(--text-tertiary)]">
-            <span>{formatTimeForDisplay(post.postingTimeIg || post.postingTime || "12:00")}</span>
+            <span className="flex items-center gap-0.5">
+              <Clock className="w-3 h-3" />
+              {post.postingTimeIg || post.postingTimeFb || post.postingTime ? (
+                formatTimeForDisplay(post.postingTimeIg || post.postingTimeFb || post.postingTime!)
+              ) : (
+                <span className="text-[var(--text-muted)]">--:--</span>
+              )}
+            </span>
             <span>•</span>
             <div className="flex items-center gap-1">
-              {(!post.platform || post.platform === "instagram") && <Instagram className="w-3 h-3" />}
-              {(!post.platform || post.platform === "facebook") && <Facebook className="w-3 h-3" />}
+              <AlignLeft className={`w-3 h-3 ${post.starterText ? "text-amber-500" : "text-[var(--text-muted)]"}`} />
+              {(!post.platform || post.platform === "instagram") && (
+                <Instagram className={`w-3 h-3 ${post.ai?.ig?.caption ? "text-pink-500" : "text-[var(--text-muted)]"}`} />
+              )}
+              {(!post.platform || post.platform === "facebook") && (
+                <Facebook className={`w-3 h-3 ${post.ai?.fb?.caption ? "text-blue-500" : "text-[var(--text-muted)]"}`} />
+              )}
             </div>
             {post.generationMode && (
               <>
@@ -458,9 +481,14 @@ export default function PostCard({
       <div className="px-2 py-1.5 bg-[var(--bg-secondary)]">
         <div className="flex items-center justify-between gap-2">
           {/* Time with tooltip */}
-          <Tooltip content="Posting time optimized for your industry">
-            <span className="text-xs text-[var(--text-secondary)] cursor-help">
-              {formatTimeForDisplay(post.postingTimeIg || post.postingTime || "12:00")}
+          <Tooltip content={post.postingTimeIg || post.postingTimeFb || post.postingTime ? "Posting time optimized for your industry" : "Time will be set when content is generated"}>
+            <span className="text-xs text-[var(--text-secondary)] cursor-help flex items-center gap-0.5">
+              <Clock className="w-3 h-3" />
+              {post.postingTimeIg || post.postingTimeFb || post.postingTime ? (
+                formatTimeForDisplay(post.postingTimeIg || post.postingTimeFb || post.postingTime!)
+              ) : (
+                <span className="text-[var(--text-muted)]">--:--</span>
+              )}
             </span>
           </Tooltip>
 
@@ -482,17 +510,20 @@ export default function PostCard({
                 </span>
               </Tooltip>
             )}
+            <Tooltip content={post.starterText ? "Has starter text" : "No starter text"}>
+              <AlignLeft className={`w-3 h-3 cursor-help ${post.starterText ? "text-amber-500" : "text-[var(--text-muted)]"}`} />
+            </Tooltip>
             {(!post.platform || post.platform === "instagram") && (
-              <Instagram className="w-3 h-3 text-[var(--text-muted)]" />
+              <Instagram className={`w-3 h-3 ${post.ai?.ig?.caption ? "text-pink-500" : "text-[var(--text-muted)]"}`} />
             )}
             {(!post.platform || post.platform === "facebook") && (
-              <Facebook className="w-3 h-3 text-[var(--text-muted)]" />
+              <Facebook className={`w-3 h-3 ${post.ai?.fb?.caption ? "text-blue-500" : "text-[var(--text-muted)]"}`} />
             )}
           </div>
         </div>
 
         {/* Date if showing */}
-        {showDate && (
+        {showDate && post.date && (
           <div className="text-[10px] text-[var(--text-tertiary)] mt-0.5">
             {new Date(post.date + "T12:00:00").toLocaleDateString("en-US", {
               month: "short",

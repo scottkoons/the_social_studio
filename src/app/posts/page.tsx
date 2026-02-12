@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useMemo } from "react";
 import { useAuth } from "@/context/AuthContext";
 import { db, storage } from "@/lib/firebase";
-import { collection, query, onSnapshot, orderBy, doc, setDoc, getDoc, serverTimestamp, writeBatch } from "firebase/firestore";
+import { collection, query, onSnapshot, orderBy, doc, setDoc, getDoc, updateDoc, serverTimestamp, writeBatch } from "firebase/firestore";
 import { ref, getDownloadURL, uploadBytes } from "firebase/storage";
 import Surface from "@/components/ui/Surface";
 import ViewToggle, { ViewMode } from "@/components/ui/ViewToggle";
@@ -11,22 +11,45 @@ import BatchActionBar from "@/components/ui/BatchActionBar";
 import Toast from "@/components/ui/Toast";
 import ConfirmModal from "@/components/ui/ConfirmModal";
 import BufferExportModal from "@/components/BufferExportModal";
-import PostsCalendarView from "@/components/posts/PostsCalendarView";
+import PostsCalendarView, { VaultPhotoDropData } from "@/components/posts/PostsCalendarView";
 import PostsListView from "@/components/posts/PostsListView";
 import PostDetailPanel from "@/components/posts/PostDetailPanel";
+import PhotoVaultTray from "@/components/posts/PhotoVaultTray";
+import StagingTray from "@/components/posts/StagingTray";
+import VaultDropModal from "@/components/posts/VaultDropModal";
 import { PostDay, getPostDocId } from "@/lib/types";
 import { generatePlatformPostingTimes } from "@/lib/postingTime";
 import { useHidePastUnsent } from "@/hooks/useHidePastUnsent";
 import { useWorkspaceUiSettings } from "@/hooks/useWorkspaceUiSettings";
 import { useGenerateAllPosts } from "@/hooks/useGenerateAllPosts";
+import { usePhotoVault } from "@/hooks/usePhotoVault";
 import { isPastInDenver } from "@/lib/utils";
-import { Plus, Play, Download, Trash2, Sparkles, Loader2, FileText, Calendar, Upload, ChevronDown } from "lucide-react";
-import CSVImport from "@/components/CSVImport";
+import {
+  createPostFromVaultDrop,
+  replacePostImage,
+  swapPostPhotos,
+  checkDuplicatePhoto,
+  getUsedPhotoIds,
+  getPhotoScheduleMap,
+  VaultPhotoInput,
+} from "@/lib/vaultToCalendar";
+import {
+  unschedulePost,
+  schedulePost,
+  swapPostDates,
+  createUnscheduledPost,
+  findScheduledPhotoUsage,
+  splitPostsByScheduleStatus,
+} from "@/lib/stagingTray";
+import { Plus, Play, Download, Trash2, Sparkles, Loader2, FileText, Calendar, Upload, ChevronDown, Instagram, Facebook } from "lucide-react";
+import { optimizeImage } from "@/lib/imageOptimizer";
 import PostsPdfPrintRoot from "@/components/PostsPdfPrintRoot";
 import CalendarPdfPrintRoot from "@/components/CalendarPdfPrintRoot";
 import { PostsPdfExportProgress } from "@/lib/postsPdfExport";
 import { PdfExportProgress } from "@/lib/calendarPdfExport";
 import { format, addDays } from "date-fns";
+import { generateTextCsv, downloadTextCsv, getTextExportFilename } from "@/lib/textCsvUtils";
+import ImportTextCsvModal from "@/components/ImportTextCsvModal";
 
 export default function PostsPage() {
   const { user, workspaceId, workspaceLoading } = useAuth();
@@ -35,6 +58,7 @@ export default function PostsPage() {
   const [posts, setPosts] = useState<PostDay[]>([]);
   const [loading, setLoading] = useState(true);
   const [imageUrls, setImageUrls] = useState<Map<string, string>>(new Map());
+  const [imageSizes, setImageSizes] = useState<Map<string, number>>(new Map());
 
   // View state
   const [viewMode, setViewMode] = useState<ViewMode>("calendar");
@@ -46,6 +70,7 @@ export default function PostsPage() {
   // Panel state
   const [selectedPost, setSelectedPost] = useState<PostDay | null>(null);
   const [selectedPostImageUrl, setSelectedPostImageUrl] = useState<string | null>(null);
+  const [selectedPostImageSize, setSelectedPostImageSize] = useState<number | null>(null);
   const [isPanelOpen, setIsPanelOpen] = useState(false);
 
   // Action state
@@ -54,6 +79,8 @@ export default function PostsPage() {
   const [isDeleting, setIsDeleting] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
   const [showExportDropdown, setShowExportDropdown] = useState(false);
+  const [showGenerateDropdown, setShowGenerateDropdown] = useState(false);
+  const [showTextCsvImportModal, setShowTextCsvImportModal] = useState(false);
 
   // PDF Export state
   const [showPostsPdf, setShowPostsPdf] = useState(false);
@@ -64,14 +91,54 @@ export default function PostsPage() {
   // Toast state
   const [toast, setToast] = useState<{ type: "success" | "warn" | "error"; message: string } | null>(null);
 
-  // Use shared hooks
-  const { filteredPosts, hidePastUnsent } = useHidePastUnsent(posts);
+  // Photo Vault state
+  const [vaultTrayOpen, setVaultTrayOpen] = useState(true);
+  const [vaultModalState, setVaultModalState] = useState<{
+    isOpen: boolean;
+    mode: "replace" | "swap-duplicate" | "swap-occupied";
+    targetDate: string;
+    targetPostDocId?: string; // Actual Firestore doc ID of the target post
+    existingDate?: string;
+    existingPostDocId?: string; // Actual Firestore doc ID of the existing post (for swaps)
+    photoPreviewUrl?: string;
+    pendingPhoto?: VaultPhotoDropData;
+  }>({ isOpen: false, mode: "replace", targetDate: "" });
+
+  // Staging Tray state
+  const [stagingTrayOpen, setStagingTrayOpen] = useState(true);
+  const [showClearTrayModal, setShowClearTrayModal] = useState(false);
+
+  // Split posts into scheduled and unscheduled first (before other hooks that need it)
+  const { scheduled: scheduledPosts, unscheduled: unscheduledPosts } = useMemo(
+    () => splitPostsByScheduleStatus(posts),
+    [posts]
+  );
+
+  // Use shared hooks - pass only scheduled posts to avoid issues with null dates
+  const { filteredPosts, hidePastUnsent } = useHidePastUnsent(scheduledPosts);
   const { aiSettings } = useWorkspaceUiSettings();
   const { generateAll, isGenerating } = useGenerateAllPosts({
     workspaceId,
     emojiStyle: aiSettings.emojiStyle,
     avoidWords: aiSettings.avoidWords,
   });
+
+  // Photo Vault for current month
+  const monthId = format(currentMonth, "yyyy-MM");
+  const {
+    photos: vaultPhotos,
+    loading: vaultLoading,
+  } = usePhotoVault({ monthId });
+
+  // Compute which photos are already used in posts
+  const usedPhotoIds = useMemo(() => getUsedPhotoIds(posts), [posts]);
+  const photoScheduleMap = useMemo(() => getPhotoScheduleMap(posts), [posts]);
+  const vaultMonthLabel = format(currentMonth, "MMMM yyyy");
+
+  // Filter unscheduled posts to current month (for staging tray)
+  const trayPosts = useMemo(() => {
+    return unscheduledPosts.filter(p => p.monthKey === monthId);
+  }, [unscheduledPosts, monthId]);
 
   // Load posts
   useEffect(() => {
@@ -94,18 +161,24 @@ export default function PostsPage() {
     return () => unsubscribe();
   }, [user, workspaceId]);
 
-  // Load image URLs
+  // Load image URLs and sizes
   useEffect(() => {
     if (!workspaceId) return;
 
     const assetsRef = collection(db, "workspaces", workspaceId, "assets");
     const unsubscribe = onSnapshot(assetsRef, async (snapshot) => {
       const urls = new Map<string, string>();
+      const sizes = new Map<string, number>();
       const resolvePromises: Promise<void>[] = [];
 
       snapshot.docs.forEach((assetDoc) => {
         const data = assetDoc.data();
         const assetId = assetDoc.id;
+
+        // Store size if available
+        if (typeof data.size === "number") {
+          sizes.set(assetId, data.size);
+        }
 
         if (data.downloadUrl) {
           urls.set(assetId, data.downloadUrl);
@@ -119,6 +192,7 @@ export default function PostsPage() {
 
       await Promise.all(resolvePromises);
       setImageUrls(urls);
+      setImageSizes(sizes);
     });
 
     return () => unsubscribe();
@@ -169,11 +243,13 @@ export default function PostsPage() {
     async (post: PostDay) => {
       setSelectedPost(post);
 
-      // Fetch image URL if post has an image
+      // Fetch image URL and size if post has an image
       let imgUrl: string | null = null;
+      let imgSize: number | null = null;
       if (post.imageAssetId) {
         imgUrl = imageUrls.get(post.imageAssetId) || null;
-        if (!imgUrl && workspaceId) {
+        imgSize = imageSizes.get(post.imageAssetId) || null;
+        if ((!imgUrl || imgSize === null) && workspaceId) {
           try {
             const assetRef = doc(db, "workspaces", workspaceId, "assets", post.imageAssetId);
             const assetSnap = await getDoc(assetRef);
@@ -184,6 +260,9 @@ export default function PostsPage() {
               } else if (asset.storagePath) {
                 imgUrl = await getDownloadURL(ref(storage, asset.storagePath));
               }
+              if (typeof asset.size === "number") {
+                imgSize = asset.size;
+              }
             }
           } catch (err) {
             console.error("Error fetching image URL:", err);
@@ -192,15 +271,17 @@ export default function PostsPage() {
       }
 
       setSelectedPostImageUrl(imgUrl);
+      setSelectedPostImageSize(imgSize);
       setIsPanelOpen(true);
     },
-    [imageUrls, workspaceId]
+    [imageUrls, imageSizes, workspaceId]
   );
 
   const handleClosePanel = useCallback(() => {
     setIsPanelOpen(false);
     setSelectedPost(null);
     setSelectedPostImageUrl(null);
+    setSelectedPostImageSize(null);
   }, []);
 
   // Past date blocked callback
@@ -262,10 +343,14 @@ export default function PostsPage() {
       setIsAdding(true);
 
       try {
-        // Upload image to Storage
-        const storagePath = `assets/${workspaceId}/${dateStr}/${file.name}`;
+        // Compress image before uploading
+        const originalSize = file.size;
+        const optimized = await optimizeImage(file, file.name);
+
+        // Upload compressed image to Storage
+        const storagePath = `assets/${workspaceId}/${dateStr}/${optimized.fileName}`;
         const storageRef = ref(storage, storagePath);
-        await uploadBytes(storageRef, file);
+        await uploadBytes(storageRef, optimized.blob);
         const downloadUrl = await getDownloadURL(storageRef);
 
         // Create asset document
@@ -273,9 +358,9 @@ export default function PostsPage() {
         await setDoc(doc(db, "workspaces", workspaceId, "assets", assetId), {
           id: assetId,
           storagePath,
-          fileName: file.name,
-          contentType: file.type,
-          size: file.size,
+          fileName: optimized.fileName,
+          contentType: "image/webp",
+          size: optimized.blob.size,
           downloadUrl,
           createdAt: serverTimestamp(),
           workspaceId,
@@ -300,7 +385,11 @@ export default function PostsPage() {
           updatedAt: serverTimestamp(),
         });
 
-        showToast("success", `Created post with image for ${dateStr}`);
+        const pctSaved = Math.round((1 - optimized.blob.size / originalSize) * 100);
+        const sizeLabel = optimized.blob.size >= 1024 * 1024
+          ? `${(optimized.blob.size / (1024 * 1024)).toFixed(1)}MB`
+          : `${Math.round(optimized.blob.size / 1024)}KB`;
+        showToast("success", `Created post for ${dateStr} — compressed ${pctSaved}% (${sizeLabel})`);
       } catch (err) {
         console.error("Error creating post with image:", err);
         showToast("error", "Failed to create post with image");
@@ -310,6 +399,265 @@ export default function PostsPage() {
     },
     [workspaceId, isAdding, showToast, handlePastDateBlocked]
   );
+
+  // Handle vault photo drop on calendar
+  const handleVaultPhotoDrop = useCallback(
+    async (targetDate: string, photoData: VaultPhotoDropData, hasExistingPost: boolean) => {
+      if (!workspaceId) return;
+
+      // Block past dates
+      if (isPastInDenver(targetDate)) {
+        handlePastDateBlocked();
+        return;
+      }
+
+      // Check if the photo is already used elsewhere
+      const duplicateInfo = checkDuplicatePhoto(posts, photoData.id, targetDate);
+      const targetHasPost = hasExistingPost;
+
+      // Reconstruct VaultPhotoInput for helpers
+      const photo: VaultPhotoInput = {
+        id: photoData.id,
+        assetId: photoData.assetId,
+        downloadUrl: photoData.downloadUrl,
+        note: photoData.note,
+        aiInference: photoData.aiInference,
+      };
+
+      // Case 1: Photo not used elsewhere, dropping on empty day -> create post directly
+      if (!duplicateInfo && !targetHasPost) {
+        const result = await createPostFromVaultDrop(workspaceId, targetDate, photo);
+        if (result.ok) {
+          showToast("success", `Created post for ${targetDate}`);
+        } else {
+          showToast("error", result.error || "Failed to create post");
+        }
+        return;
+      }
+
+      // Case 2: Photo not used elsewhere, dropping on occupied day -> show replace modal
+      if (!duplicateInfo && targetHasPost) {
+        // Find the actual post at this date to get its docId
+        const targetPost = posts.find(p => p.date === targetDate);
+        setVaultModalState({
+          isOpen: true,
+          mode: "replace",
+          targetDate,
+          targetPostDocId: targetPost?.docId || targetDate,
+          photoPreviewUrl: photoData.downloadUrl,
+          pendingPhoto: photoData,
+        });
+        return;
+      }
+
+      // Case 3: Photo already used elsewhere, dropping on empty day -> show swap-duplicate modal
+      if (duplicateInfo && !targetHasPost) {
+        // Find the existing post that uses this photo
+        const existingPost = posts.find(p => p.date === duplicateInfo.existingPostDate);
+        setVaultModalState({
+          isOpen: true,
+          mode: "swap-duplicate",
+          targetDate,
+          existingDate: duplicateInfo.existingPostDate,
+          existingPostDocId: existingPost?.docId || duplicateInfo.existingPostDate,
+          photoPreviewUrl: photoData.downloadUrl,
+          pendingPhoto: photoData,
+        });
+        return;
+      }
+
+      // Case 4: Photo already used elsewhere, dropping on occupied day -> show swap-occupied modal
+      if (duplicateInfo && targetHasPost) {
+        // Find both posts
+        const targetPost = posts.find(p => p.date === targetDate);
+        const existingPost = posts.find(p => p.date === duplicateInfo.existingPostDate);
+        setVaultModalState({
+          isOpen: true,
+          mode: "swap-occupied",
+          targetDate,
+          targetPostDocId: targetPost?.docId || targetDate,
+          existingDate: duplicateInfo.existingPostDate,
+          existingPostDocId: existingPost?.docId || duplicateInfo.existingPostDate,
+          photoPreviewUrl: photoData.downloadUrl,
+          pendingPhoto: photoData,
+        });
+        return;
+      }
+    },
+    [workspaceId, posts, showToast, handlePastDateBlocked]
+  );
+
+  // Handle vault drop modal confirmation
+  const handleVaultDropConfirm = useCallback(
+    async (replaceStarterText: boolean) => {
+      if (!workspaceId || !vaultModalState.pendingPhoto) return;
+
+      const { mode, targetDate, targetPostDocId, existingDate, existingPostDocId, pendingPhoto } = vaultModalState;
+
+      // Reconstruct VaultPhotoInput
+      const photo: VaultPhotoInput = {
+        id: pendingPhoto.id,
+        assetId: pendingPhoto.assetId,
+        downloadUrl: pendingPhoto.downloadUrl,
+        note: pendingPhoto.note,
+        aiInference: pendingPhoto.aiInference,
+      };
+
+      let result;
+
+      if (mode === "replace" && targetPostDocId) {
+        result = await replacePostImage(workspaceId, targetPostDocId, photo, replaceStarterText);
+        if (result.ok) {
+          showToast("success", `Replaced image on ${targetDate}`);
+        }
+      } else if (mode === "swap-duplicate" && existingPostDocId) {
+        // Photo already used on existingDate, target day is empty.
+        // Create a new post at targetDate with the photo, then clear photo from existing post.
+        result = await createPostFromVaultDrop(workspaceId, targetDate, photo);
+        if (result.ok) {
+          // Clear the photo from the existing post so it's no longer a duplicate
+          const existingRef = doc(db, "workspaces", workspaceId, "post_days", existingPostDocId);
+          await updateDoc(existingRef, {
+            photoVaultItemId: null,
+            imageAssetId: null,
+            imageUrl: null,
+            updatedAt: serverTimestamp(),
+          });
+          showToast("success", `Moved photo from ${existingDate} to ${targetDate}`);
+        }
+      } else if (mode === "swap-occupied" && existingPostDocId && targetPostDocId) {
+        result = await swapPostPhotos(workspaceId, existingPostDocId, targetPostDocId, false);
+        if (result.ok) {
+          showToast("success", `Swapped images between ${existingDate} and ${targetDate}`);
+        }
+      }
+
+      if (result && !result.ok) {
+        showToast("error", result.error || "Operation failed");
+      }
+
+      // Close modal
+      setVaultModalState({ isOpen: false, mode: "replace", targetDate: "" });
+    },
+    [workspaceId, vaultModalState, showToast]
+  );
+
+  const handleVaultModalClose = useCallback(() => {
+    setVaultModalState({ isOpen: false, mode: "replace", targetDate: "" });
+  }, []);
+
+  // ============================================
+  // Staging Tray Handlers
+  // ============================================
+
+  // Handle dropping a tray item onto a calendar day
+  const handleTrayItemDrop = useCallback(
+    async (targetDate: string, trayItemDocId: string, existingPostDocId: string | null) => {
+      if (!workspaceId) return;
+
+      // Check if the tray item's photo is already scheduled elsewhere
+      const trayPost = trayPosts.find(p => p.docId === trayItemDocId);
+      if (trayPost?.photoVaultItemId) {
+        const scheduledUsage = findScheduledPhotoUsage(scheduledPosts, trayPost.photoVaultItemId, trayItemDocId);
+        if (scheduledUsage) {
+          // Photo is already scheduled on another date - prompt for swap
+          showToast("warn", `This photo is already scheduled on ${scheduledUsage.date}. Swapping...`);
+          // Swap the tray item with the existing scheduled post
+          const result = await swapPostDates(workspaceId, trayItemDocId, scheduledUsage.docId, monthId);
+          if (result.ok) {
+            showToast("success", `Swapped with post on ${scheduledUsage.date}`);
+          } else {
+            showToast("error", result.error || "Failed to swap");
+          }
+          return;
+        }
+      }
+
+      if (existingPostDocId) {
+        // Target day has a post - swap
+        const result = await swapPostDates(workspaceId, trayItemDocId, existingPostDocId, monthId);
+        if (result.ok) {
+          showToast("success", `Swapped - existing post moved to tray`);
+        } else {
+          showToast("error", result.error || "Failed to swap");
+        }
+      } else {
+        // Target day is empty - schedule
+        const result = await schedulePost(workspaceId, trayItemDocId, targetDate);
+        if (result.ok) {
+          showToast("success", `Scheduled for ${targetDate}`);
+        } else {
+          showToast("error", result.error || "Failed to schedule");
+        }
+      }
+    },
+    [workspaceId, trayPosts, scheduledPosts, monthId, showToast]
+  );
+
+  // Handle dropping a calendar post into the staging tray
+  const handlePostDropToTray = useCallback(
+    async (postDocId: string) => {
+      if (!workspaceId) return;
+
+      const result = await unschedulePost(workspaceId, postDocId, monthId);
+      if (result.ok) {
+        showToast("success", "Moved to staging tray");
+      } else {
+        showToast("error", result.error || "Failed to unschedule");
+      }
+    },
+    [workspaceId, monthId, showToast]
+  );
+
+  // Handle dropping a vault photo into the staging tray
+  const handleVaultPhotoToTray = useCallback(
+    async (photoData: VaultPhotoDropData) => {
+      if (!workspaceId) return;
+
+      const photo: VaultPhotoInput = {
+        id: photoData.id,
+        assetId: photoData.assetId,
+        downloadUrl: photoData.downloadUrl,
+        note: photoData.note,
+        aiInference: photoData.aiInference,
+      };
+
+      const result = await createUnscheduledPost(workspaceId, monthId, photo);
+      if (result.ok) {
+        showToast("success", "Added to staging tray");
+      } else {
+        showToast("error", result.error || "Failed to create post");
+      }
+    },
+    [workspaceId, monthId, showToast]
+  );
+
+  // Handle clearing all posts in the tray
+  const handleClearTray = useCallback(async () => {
+    if (!workspaceId || trayPosts.length === 0) return;
+
+    setShowClearTrayModal(true);
+  }, [workspaceId, trayPosts.length]);
+
+  const confirmClearTray = useCallback(async () => {
+    if (!workspaceId) return;
+
+    try {
+      const batch = writeBatch(db);
+      for (const post of trayPosts) {
+        if (post.docId) {
+          batch.delete(doc(db, "workspaces", workspaceId, "post_days", post.docId));
+        }
+      }
+      await batch.commit();
+      showToast("success", `Cleared ${trayPosts.length} post${trayPosts.length !== 1 ? "s" : ""} from tray`);
+    } catch (err) {
+      console.error("Error clearing tray:", err);
+      showToast("error", "Failed to clear tray");
+    } finally {
+      setShowClearTrayModal(false);
+    }
+  }, [workspaceId, trayPosts, showToast]);
 
   // Add new post (for button)
   const handleAddPost = useCallback(async () => {
@@ -353,8 +701,10 @@ export default function PostsPage() {
   }, [workspaceId, isAdding, posts, showToast]);
 
   // Batch generate - uses shared hook
-  const handleGenerateBatch = useCallback(async () => {
+  const handleGenerateBatch = useCallback(async (platform: "ig" | "fb" | "both" = "both") => {
     if (!workspaceId || isGenerating) return;
+
+    setShowGenerateDropdown(false);
 
     const targets =
       selectedIds.size > 0
@@ -363,14 +713,15 @@ export default function PostsPage() {
 
     if (targets.length === 0) return;
 
-    const result = await generateAll(targets);
+    const platformLabel = platform === "both" ? "IG & FB" : platform.toUpperCase();
+    const result = await generateAll(targets, platform);
 
     if (result.generated === 0 && result.skipped > 0) {
       showToast("warn", `Skipped ${result.skipped} posts (past or missing data)`);
     } else if (result.failed > 0) {
-      showToast("warn", `Generated ${result.generated}, failed ${result.failed}`);
+      showToast("warn", `Generated ${result.generated} ${platformLabel}, failed ${result.failed}`);
     } else {
-      showToast("success", `Generated ${result.generated} post${result.generated !== 1 ? "s" : ""}`);
+      showToast("success", `Generated ${result.generated} ${platformLabel} post${result.generated !== 1 ? "s" : ""}`);
     }
   }, [workspaceId, isGenerating, selectedIds, filteredPosts, generateAll, showToast]);
 
@@ -470,35 +821,28 @@ export default function PostsPage() {
     setShowExportDropdown(false);
   }, []);
 
-  // Export editable CSV (compatible with CSVImport)
-  // Only exports date and starterText - images are preserved on re-import
+  // Export editable CSV with post text (date, platform, postText)
   const exportEditableCsv = useCallback(() => {
     const postsToExport = getPostsForExport();
     if (postsToExport.length === 0) return;
 
-    // Build CSV with date and starterText only (images preserved on re-import)
-    const headers = ["date", "starterText"];
-    const rows = postsToExport.map((post) => {
-      return [
-        post.date,
-        `"${(post.starterText || "").replace(/"/g, '""')}"`, // Escape quotes
-      ].join(",");
-    });
-
-    const csv = [headers.join(","), ...rows].join("\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `posts-export-${format(new Date(), "yyyy-MM-dd")}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    const csv = generateTextCsv(postsToExport);
+    downloadTextCsv(csv, getTextExportFilename());
 
     setShowExportDropdown(false);
     showToast("success", `Exported ${postsToExport.length} posts to CSV`);
   }, [getPostsForExport, showToast]);
+
+  // Handle text CSV import completion
+  const handleTextCsvImportComplete = useCallback(
+    (summary: { updated: number; created: number }) => {
+      const parts: string[] = [];
+      if (summary.updated > 0) parts.push(`${summary.updated} updated`);
+      if (summary.created > 0) parts.push(`${summary.created} created`);
+      showToast("success", `Imported: ${parts.join(", ")}`);
+    },
+    [showToast]
+  );
 
   // Batch action bar actions
   const batchActions = [
@@ -524,7 +868,7 @@ export default function PostsPage() {
   // Loading state
   if (workspaceLoading || !workspaceId) {
     return (
-      <div className="p-4 md:p-8 max-w-7xl mx-auto">
+      <div className="p-4 md:p-8 max-w-[1400px] mx-auto">
         <Surface bordered padding="lg">
           <div className="py-16 text-center">
             <div className="animate-spin rounded-full h-8 w-8 border-2 border-[var(--border-primary)] border-t-[var(--accent-primary)] mx-auto mb-4" />
@@ -536,7 +880,7 @@ export default function PostsPage() {
   }
 
   return (
-    <div className="p-4 md:p-8 max-w-7xl mx-auto">
+    <div className="p-4 md:p-8 pb-16 md:pb-20 max-w-[1400px] mx-auto">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
         <div>
@@ -564,19 +908,75 @@ export default function PostsPage() {
             <span className="sm:hidden">Add</span>
           </button>
 
-          <button
-            onClick={handleGenerateBatch}
-            disabled={isGenerating || filteredPosts.length === 0}
-            className="inline-flex items-center gap-1.5 px-2.5 py-2 text-sm font-medium text-white bg-purple-600 hover:bg-purple-700 rounded-lg transition-colors disabled:opacity-50"
-          >
-            {isGenerating ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Play className="w-4 h-4 fill-current" />
-            )}
-            <span className="hidden sm:inline">Generate {selectedIds.size > 0 ? "Selected" : "All"}</span>
-            <span className="sm:hidden">Generate</span>
-          </button>
+          {/* Generate/Regenerate Dropdown */}
+          <div className="relative">
+            {(() => {
+              // Determine if targets have existing content
+              const targets = selectedIds.size > 0
+                ? filteredPosts.filter((p) => selectedIds.has(getPostDocId(p)))
+                : filteredPosts;
+              const hasExistingContent = targets.some(p => p.ai?.ig?.caption || p.ai?.fb?.caption);
+              const buttonLabel = hasExistingContent ? "Regenerate" : "Generate";
+              const selectionLabel = selectedIds.size > 0 ? "Selected" : "All";
+
+              return (
+                <>
+                  <button
+                    onClick={() => setShowGenerateDropdown(!showGenerateDropdown)}
+                    disabled={isGenerating || filteredPosts.length === 0}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-2 text-sm font-medium text-white bg-purple-600 hover:bg-purple-700 rounded-lg transition-colors disabled:opacity-50"
+                  >
+                    {isGenerating ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-4 h-4" />
+                    )}
+                    <span className="hidden sm:inline">{buttonLabel} {selectionLabel}</span>
+                    <span className="sm:hidden">{buttonLabel}</span>
+                    <ChevronDown className="w-3 h-3" />
+                  </button>
+
+                  {showGenerateDropdown && (
+                    <>
+                      <div
+                        className="fixed inset-0 z-40"
+                        onClick={() => setShowGenerateDropdown(false)}
+                      />
+                      <div className="absolute right-0 mt-2 w-52 bg-[var(--bg-secondary)] border border-[var(--border-primary)] rounded-lg shadow-lg z-50 py-1">
+                        <div className="px-3 py-1.5 text-xs font-medium text-[var(--text-tertiary)] uppercase tracking-wide">
+                          {buttonLabel}
+                        </div>
+                        <button
+                          onClick={() => handleGenerateBatch("both")}
+                          className="w-full px-4 py-2.5 text-sm text-left text-[var(--text-primary)] hover:bg-[var(--bg-tertiary)] flex items-center gap-3"
+                        >
+                          <div className="flex items-center gap-1">
+                            <Instagram className="w-4 h-4 text-pink-500" />
+                            <Facebook className="w-4 h-4 text-blue-500" />
+                          </div>
+                          Both Platforms
+                        </button>
+                        <button
+                          onClick={() => handleGenerateBatch("ig")}
+                          className="w-full px-4 py-2.5 text-sm text-left text-[var(--text-primary)] hover:bg-[var(--bg-tertiary)] flex items-center gap-3"
+                        >
+                          <Instagram className="w-4 h-4 text-pink-500" />
+                          Instagram Only
+                        </button>
+                        <button
+                          onClick={() => handleGenerateBatch("fb")}
+                          className="w-full px-4 py-2.5 text-sm text-left text-[var(--text-primary)] hover:bg-[var(--bg-tertiary)] flex items-center gap-3"
+                        >
+                          <Facebook className="w-4 h-4 text-blue-500" />
+                          Facebook Only
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </>
+              );
+            })()}
+          </div>
 
           {/* Download Dropdown */}
           <div className="relative">
@@ -654,18 +1054,58 @@ export default function PostsPage() {
           </div>
         </Surface>
       ) : viewMode === "calendar" ? (
-        <PostsCalendarView
-          posts={filteredPosts}
-          workspaceId={workspaceId}
-          currentMonth={currentMonth}
-          onMonthChange={setCurrentMonth}
-          selectedIds={selectedIds}
-          onSelectPost={handleSelectPost}
-          onPostClick={handlePostClick}
-          onEmptyDayClick={handleEmptyDayClick}
-          onPastDateBlocked={handlePastDateBlocked}
-          onImageDrop={handleImageDrop}
-        />
+        <div className="flex">
+          {/* Photo Vault Tray (LEFT) */}
+          <PhotoVaultTray
+            photos={vaultPhotos}
+            loading={vaultLoading}
+            usedPhotoIds={usedPhotoIds}
+            photoScheduleMap={photoScheduleMap}
+            isOpen={vaultTrayOpen}
+            onToggle={() => setVaultTrayOpen(!vaultTrayOpen)}
+            monthLabel={vaultMonthLabel}
+          />
+
+          {/* Calendar (CENTER) */}
+          <div className="flex-1 min-w-0">
+            <PostsCalendarView
+              posts={filteredPosts}
+              workspaceId={workspaceId}
+              currentMonth={currentMonth}
+              onMonthChange={setCurrentMonth}
+              selectedIds={selectedIds}
+              onSelectPost={handleSelectPost}
+              onPostClick={handlePostClick}
+              onEmptyDayClick={handleEmptyDayClick}
+              onPastDateBlocked={handlePastDateBlocked}
+              onImageDrop={handleImageDrop}
+              onVaultPhotoDrop={handleVaultPhotoDrop}
+              onTrayItemDrop={handleTrayItemDrop}
+            />
+          </div>
+
+          {/* Staging Tray (RIGHT) */}
+          <StagingTray
+            posts={trayPosts}
+            loading={loading}
+            isOpen={stagingTrayOpen}
+            onToggle={() => setStagingTrayOpen(!stagingTrayOpen)}
+            monthLabel={vaultMonthLabel}
+            workspaceId={workspaceId}
+            onSchedulePost={async (docId, date) => {
+              const result = await schedulePost(workspaceId, docId, date);
+              if (result.ok) {
+                showToast("success", `Scheduled for ${date}`);
+              } else {
+                showToast("error", result.error || "Failed to schedule");
+              }
+            }}
+            onPostDrop={handlePostDropToTray}
+            onVaultPhotoDrop={handleVaultPhotoToTray}
+            onClearTray={handleClearTray}
+            onPostClick={handlePostClick}
+          />
+        </div>
       ) : (
         <PostsListView
           posts={filteredPosts}
@@ -689,6 +1129,7 @@ export default function PostsPage() {
         post={selectedPost}
         workspaceId={workspaceId}
         imageUrl={selectedPostImageUrl}
+        imageSize={selectedPostImageSize}
         isOpen={isPanelOpen}
         onClose={handleClosePanel}
       />
@@ -696,11 +1137,20 @@ export default function PostsPage() {
       {/* Export Modal */}
       <BufferExportModal
         open={showExportModal}
-        posts={getPostsForExport()}
+        posts={selectedIds.size > 0 ? getPostsForExport() : posts}
         imageUrls={imageUrls}
         imageUrlsLoading={false}
         onClose={() => setShowExportModal(false)}
         onExportComplete={handleExportComplete}
+      />
+
+      {/* Text CSV Import Modal */}
+      <ImportTextCsvModal
+        open={showTextCsvImportModal}
+        posts={posts}
+        workspaceId={workspaceId}
+        onClose={() => setShowTextCsvImportModal(false)}
+        onImportComplete={handleTextCsvImportComplete}
       />
 
       {/* Delete Confirmation Modal */}
@@ -715,15 +1165,53 @@ export default function PostsPage() {
         confirmVariant="danger"
       />
 
+      {/* Vault Drop Modal */}
+      <VaultDropModal
+        isOpen={vaultModalState.isOpen}
+        onClose={handleVaultModalClose}
+        mode={vaultModalState.mode}
+        targetDate={vaultModalState.targetDate}
+        existingDate={vaultModalState.existingDate}
+        photoPreviewUrl={vaultModalState.photoPreviewUrl}
+        onConfirm={handleVaultDropConfirm}
+      />
+
+      {/* Clear Tray Confirmation Modal */}
+      <ConfirmModal
+        open={showClearTrayModal}
+        title="Clear Staging Tray?"
+        description={`Are you sure you want to delete ${trayPosts.length} unscheduled post${trayPosts.length !== 1 ? "s" : ""} from the tray? This cannot be undone.`}
+        confirmText="Clear Tray"
+        cancelText="Cancel"
+        onConfirm={confirmClearTray}
+        onCancel={() => setShowClearTrayModal(false)}
+        confirmVariant="danger"
+      />
+
       {/* CSV Import Section */}
-      <div className="mt-6">
+      <div className="mt-6 space-y-4">
+        {/* Text CSV Import - for bulk editing post text */}
         <Surface bordered padding="md">
-          <div className="flex items-center gap-3 mb-3">
-            <Upload className="w-4 h-4 text-[var(--text-secondary)]" />
-            <h3 className="text-sm font-medium text-[var(--text-primary)]">Import Posts</h3>
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-medium text-[var(--text-primary)] flex items-center gap-2">
+                <FileText className="w-4 h-4 text-purple-500" />
+                Bulk Edit Post Text
+              </h3>
+              <p className="text-xs text-[var(--text-tertiary)] mt-1">
+                Download CSV, edit in spreadsheet, re-upload to update captions and hashtags
+              </p>
+            </div>
+            <button
+              onClick={() => setShowTextCsvImportModal(true)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-purple-600 hover:bg-purple-700 rounded-lg transition-colors"
+            >
+              <Upload className="w-4 h-4" />
+              Upload Text CSV
+            </button>
           </div>
-          <CSVImport />
         </Surface>
+
       </div>
 
       {/* PDF Export Components (rendered offscreen) */}
