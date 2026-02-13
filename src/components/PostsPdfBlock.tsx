@@ -55,9 +55,9 @@ const PostsPdfRow = forwardRef<HTMLDivElement, PostsPdfRowProps>(
 
         // COMPACT MODE (no images): 2 columns, 2 rows per post
         if (!includeImages) {
-            const dateStr = format(parseISO(post.date), "M/dd/yy");
-            const fbTime = getTimeDisplay(post.postingTimeFb || post.postingTime, post.date);
-            const igTime = getTimeDisplay(post.postingTimeIg || post.postingTime, post.date);
+            const dateStr = post.date ? format(parseISO(post.date), "M/dd/yy") : "Unscheduled";
+            const fbTime = getTimeDisplay(post.postingTimeFb || post.postingTime, post.date || "");
+            const igTime = getTimeDisplay(post.postingTimeIg || post.postingTime, post.date || "");
             const compactRowHeight = Math.floor(ROW_HEIGHT_PX / 2);
 
             return (

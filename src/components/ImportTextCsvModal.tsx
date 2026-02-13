@@ -1,15 +1,17 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import { X, Upload, FileText, AlertCircle, CheckCircle, ArrowRight } from "lucide-react";
+import { useDropzone } from "react-dropzone";
+import { X, Upload, FileText, AlertCircle, CheckCircle, ArrowRight, Plus } from "lucide-react";
 import { PostDay } from "@/lib/types";
 import {
     parseTextCsv,
     validateImport,
+    parsePostText,
     ImportMatch,
 } from "@/lib/textCsvUtils";
 import { db } from "@/lib/firebase";
-import { doc, updateDoc, serverTimestamp } from "firebase/firestore";
+import { doc, setDoc, serverTimestamp } from "firebase/firestore";
 import { getLifecycleStatus, markPostEditedAfterUpload } from "@/lib/lifecycleService";
 
 interface ImportTextCsvModalProps {
@@ -17,10 +19,18 @@ interface ImportTextCsvModalProps {
     posts: PostDay[];
     workspaceId: string;
     onClose: () => void;
-    onImportComplete: (summary: { updated: number; skipped: number }) => void;
+    onImportComplete: (summary: { updated: number; created: number }) => void;
 }
 
 type Step = "upload" | "preview" | "applying";
+
+// Track starterText conflicts and user's choice
+interface StarterTextConflict {
+    date: string;
+    igText: string;
+    fbText: string;
+    choice: "ig" | "fb" | "none"; // User's selection
+}
 
 export default function ImportTextCsvModal({
     open,
@@ -31,9 +41,10 @@ export default function ImportTextCsvModal({
 }: ImportTextCsvModalProps) {
     const [step, setStep] = useState<Step>("upload");
     const [error, setError] = useState<string | null>(null);
-    const [matched, setMatched] = useState<ImportMatch[]>([]);
-    const [skipped, setSkipped] = useState<string[]>([]);
+    const [toUpdate, setToUpdate] = useState<ImportMatch[]>([]);
+    const [toCreate, setToCreate] = useState<ImportMatch[]>([]);
     const [isApplying, setIsApplying] = useState(false);
+    const [starterTextConflicts, setStarterTextConflicts] = useState<StarterTextConflict[]>([]);
     const fileInputRef = useRef<HTMLInputElement>(null);
 
     // Reset state when modal opens/closes
@@ -41,8 +52,9 @@ export default function ImportTextCsvModal({
         if (open) {
             setStep("upload");
             setError(null);
-            setMatched([]);
-            setSkipped([]);
+            setToUpdate([]);
+            setToCreate([]);
+            setStarterTextConflicts([]);
             setIsApplying(false);
         }
     }, [open]);
@@ -57,6 +69,100 @@ export default function ImportTextCsvModal({
         [onClose, isApplying]
     );
 
+    // processFile callback - must be before useDropzone
+    const processFile = useCallback(async (file: File) => {
+        setError(null);
+
+        try {
+            const content = await file.text();
+            console.log("[CSV Import] File content:", content.slice(0, 500));
+
+            const parseResult = parseTextCsv(content);
+
+            if (!parseResult.success) {
+                setError(parseResult.error || "Failed to parse CSV");
+                return;
+            }
+
+            console.log("[CSV Import] Parsed rows:", parseResult.rows?.length);
+
+            const validationResult = validateImport(parseResult.rows!, posts);
+
+            console.log("[CSV Import] To update:", validationResult.toUpdate.length);
+            console.log("[CSV Import] To create:", validationResult.toCreate.length);
+
+            if (validationResult.toUpdate.length === 0 && validationResult.toCreate.length === 0) {
+                setError("No valid rows found in CSV.");
+                return;
+            }
+
+            // Detect starterText conflicts
+            const allMatches = [...validationResult.toUpdate, ...validationResult.toCreate];
+            const byDate = new Map<string, { igText: string; fbText: string }>();
+
+            for (const match of allMatches) {
+                const existing = byDate.get(match.date) || { igText: "", fbText: "" };
+                if (match.platform === "IG") {
+                    existing.igText = match.newStarterText;
+                } else {
+                    existing.fbText = match.newStarterText;
+                }
+                byDate.set(match.date, existing);
+            }
+
+            // Find conflicts (both have text and they differ)
+            const conflicts: StarterTextConflict[] = [];
+            for (const [date, texts] of byDate) {
+                const igHasText = texts.igText.trim() !== "";
+                const fbHasText = texts.fbText.trim() !== "";
+                if (igHasText && fbHasText && texts.igText.trim() !== texts.fbText.trim()) {
+                    conflicts.push({
+                        date,
+                        igText: texts.igText,
+                        fbText: texts.fbText,
+                        choice: "ig", // Default to IG
+                    });
+                }
+            }
+
+            console.log("[CSV Import] StarterText conflicts:", conflicts.length);
+
+            setToUpdate(validationResult.toUpdate);
+            setToCreate(validationResult.toCreate);
+            setStarterTextConflicts(conflicts);
+            setStep("preview");
+        } catch (err) {
+            console.error("File read error:", err);
+            setError("Failed to read file");
+        }
+
+        // Reset file input
+        if (fileInputRef.current) {
+            fileInputRef.current.value = "";
+        }
+    }, [posts]);
+
+    // onDrop callback for useDropzone
+    const onDrop = useCallback((acceptedFiles: File[]) => {
+        if (acceptedFiles.length > 0) {
+            processFile(acceptedFiles[0]);
+        }
+    }, [processFile]);
+
+    // useDropzone hook - must be called before early return
+    const { getRootProps, getInputProps, isDragActive } = useDropzone({
+        onDrop,
+        accept: {
+            'text/csv': ['.csv'],
+            'text/plain': ['.csv'],
+            'application/csv': ['.csv'],
+            'application/vnd.ms-excel': ['.csv'],
+        },
+        multiple: false,
+        noClick: false,
+        noDrag: false,
+    });
+
     useEffect(() => {
         if (open) {
             document.body.style.overflow = "hidden";
@@ -68,6 +174,7 @@ export default function ImportTextCsvModal({
         };
     }, [open, handleKeyDown]);
 
+    // Early return AFTER all hooks
     if (!open) return null;
 
     const handleBackdropClick = (e: React.MouseEvent) => {
@@ -79,100 +186,181 @@ export default function ImportTextCsvModal({
     const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
         if (!file) return;
-
-        setError(null);
-
-        try {
-            const content = await file.text();
-            const parseResult = parseTextCsv(content);
-
-            if (!parseResult.success) {
-                setError(parseResult.error || "Failed to parse CSV");
-                return;
-            }
-
-            const validationResult = validateImport(parseResult.rows!, posts);
-
-            if (!validationResult.valid) {
-                setError(validationResult.error || "Validation failed");
-                return;
-            }
-
-            if (validationResult.matched.length === 0) {
-                setError("No matching posts found. Check that platform and date values match your existing posts.");
-                return;
-            }
-
-            setMatched(validationResult.matched);
-            setSkipped(validationResult.skipped);
-            setStep("preview");
-        } catch (err) {
-            console.error("File read error:", err);
-            setError("Failed to read file");
-        }
-
-        // Reset file input
-        if (fileInputRef.current) {
-            fileInputRef.current.value = "";
-        }
+        await processFile(file);
     };
 
     const handleApply = async () => {
         setIsApplying(true);
         setStep("applying");
 
-        let updated = 0;
+        let updatedCount = 0;
+        let createdCount = 0;
 
-        // Group matches by postId to batch updates
-        const updatesByPost = new Map<string, { ig?: string; fb?: string; post: PostDay }>();
+        // Combine all matches (updates and creates) and group by date
+        const allMatches = [...toUpdate, ...toCreate];
+        const byDate = new Map<string, {
+            igStarterText: string;
+            fbStarterText: string;
+            igCaption: string;
+            igHashtags: string[];
+            fbCaption: string;
+            fbHashtags: string[];
+            hasIgRow: boolean;  // Track if CSV had an IG row for this date
+            hasFbRow: boolean;  // Track if CSV had a FB row for this date
+            isNew: boolean;
+            existingPost?: PostDay;
+        }>();
 
-        for (const match of matched) {
-            const post = posts.find(p =>
-                p.date === match.date &&
-                (p.docId === match.postId || p.date === match.postId)
-            );
+        for (const match of allMatches) {
+            const existing = byDate.get(match.date) || {
+                igStarterText: "",
+                fbStarterText: "",
+                igCaption: "",
+                igHashtags: [],
+                fbCaption: "",
+                fbHashtags: [],
+                hasIgRow: false,
+                hasFbRow: false,
+                isNew: toCreate.some(c => c.date === match.date),
+                existingPost: posts.find(p => p.date === match.date),
+            };
 
-            if (!post) continue;
-
-            const existing = updatesByPost.get(match.postId) || { post };
+            // Track starterText from each platform row separately
             if (match.platform === "IG") {
-                existing.ig = match.newText;
+                existing.hasIgRow = true;
+                existing.igStarterText = match.newStarterText;
             } else {
-                existing.fb = match.newText;
+                existing.hasFbRow = true;
+                existing.fbStarterText = match.newStarterText;
             }
-            updatesByPost.set(match.postId, existing);
+
+            // Parse postText into caption and hashtags
+            const { caption, hashtags } = parsePostText(match.newText);
+
+            if (match.platform === "IG") {
+                existing.igCaption = caption;
+                existing.igHashtags = hashtags;
+            } else {
+                existing.fbCaption = caption;
+                existing.fbHashtags = hashtags;
+            }
+
+            byDate.set(match.date, existing);
         }
 
-        for (const [postId, updates] of updatesByPost) {
+        // Build a map of user's conflict choices
+        const conflictChoices = new Map<string, "ig" | "fb" | "none">();
+        for (const conflict of starterTextConflicts) {
+            conflictChoices.set(conflict.date, conflict.choice);
+        }
+
+        // Now write each date to Firestore
+        for (const [date, data] of byDate) {
             try {
-                const docRef = doc(db, "workspaces", workspaceId, "post_days", postId);
-                const updateData: Record<string, unknown> = {
+                const docRef = doc(db, "workspaces", workspaceId, "post_days", date);
+
+                // Build the AI object
+                const ai: Record<string, unknown> = {};
+
+                // If CSV had an IG row, use CSV data (even if empty). Otherwise preserve existing.
+                if (data.hasIgRow) {
+                    ai.ig = {
+                        caption: data.igCaption,
+                        hashtags: data.igHashtags,
+                    };
+                } else if (data.existingPost?.ai?.ig) {
+                    ai.ig = data.existingPost.ai.ig;
+                } else {
+                    ai.ig = { caption: "", hashtags: [] };
+                }
+
+                // If CSV had a FB row, use CSV data (even if empty). Otherwise preserve existing.
+                if (data.hasFbRow) {
+                    ai.fb = {
+                        caption: data.fbCaption,
+                        hashtags: data.fbHashtags,
+                    };
+                } else if (data.existingPost?.ai?.fb) {
+                    ai.fb = data.existingPost.ai.fb;
+                } else {
+                    ai.fb = { caption: "", hashtags: [] };
+                }
+
+                // Preserve meta if it exists
+                if (data.existingPost?.ai?.meta) {
+                    ai.meta = data.existingPost.ai.meta;
+                }
+
+                // Determine starterText based on rules:
+                // - If conflict exists, use user's choice
+                // - If both empty → clear it
+                // - If only IG has text → use IG's
+                // - If only FB has text → use FB's
+                // - If both have same text → use it
+                const igHasText = data.igStarterText.trim() !== "";
+                const fbHasText = data.fbStarterText.trim() !== "";
+                let finalStarterText: string | null;
+
+                // Check if this date has a conflict with user's choice
+                const userChoice = conflictChoices.get(date);
+                if (userChoice) {
+                    // User made a choice for this conflict
+                    if (userChoice === "ig") {
+                        finalStarterText = data.igStarterText;
+                    } else if (userChoice === "fb") {
+                        finalStarterText = data.fbStarterText;
+                    } else {
+                        // User chose "none"
+                        finalStarterText = null;
+                    }
+                } else if (igHasText && fbHasText) {
+                    // Both have same text (no conflict), use it
+                    finalStarterText = data.igStarterText;
+                } else if (igHasText) {
+                    finalStarterText = data.igStarterText;
+                } else if (fbHasText) {
+                    finalStarterText = data.fbStarterText;
+                } else {
+                    // Both empty - clear it
+                    finalStarterText = null;
+                }
+
+                const writeData: Record<string, unknown> = {
+                    date,
+                    starterText: finalStarterText,
+                    ai,
+                    status: "edited",
                     updatedAt: serverTimestamp(),
                 };
 
-                if (updates.ig !== undefined) {
-                    updateData["ai.ig.caption"] = updates.ig;
-                }
-                if (updates.fb !== undefined) {
-                    updateData["ai.fb.caption"] = updates.fb;
+                if (data.isNew) {
+                    writeData.createdAt = serverTimestamp();
                 }
 
-                await updateDoc(docRef, updateData);
+                console.log("[CSV Import] Writing to Firestore:", date, JSON.stringify(writeData, null, 2));
+                await setDoc(docRef, writeData, { merge: true });
 
-                // Mark as edited after upload if needed
-                const currentLifecycle = getLifecycleStatus(updates.post);
-                if (currentLifecycle === "uploaded" || currentLifecycle === "posted") {
-                    await markPostEditedAfterUpload(workspaceId, postId, currentLifecycle);
+                if (data.isNew) {
+                    createdCount++;
+                } else {
+                    updatedCount++;
+                    // Mark as edited if needed
+                    if (data.existingPost) {
+                        const lifecycle = getLifecycleStatus(data.existingPost);
+                        if (lifecycle === "uploaded" || lifecycle === "posted") {
+                            await markPostEditedAfterUpload(workspaceId, date, lifecycle);
+                        }
+                    }
                 }
-
-                updated += (updates.ig !== undefined ? 1 : 0) + (updates.fb !== undefined ? 1 : 0);
             } catch (err) {
-                console.error(`Failed to update post ${postId}:`, err);
+                console.error(`Failed to write ${date}:`, err);
             }
         }
 
+        console.log("[CSV Import] Complete. Updated:", updatedCount, "Created:", createdCount);
+
         setIsApplying(false);
-        onImportComplete({ updated, skipped: skipped.length });
+        onImportComplete({ updated: updatedCount, created: createdCount });
         onClose();
     };
 
@@ -181,10 +369,13 @@ export default function ImportTextCsvModal({
         return text.slice(0, maxLength) + "...";
     };
 
-    // Get up to 5 example diffs where text actually changed
-    const exampleDiffs = matched
-        .filter(m => m.oldText !== m.newText)
-        .slice(0, 5);
+    // Check if a match has any changes
+    const hasChanges = (m: ImportMatch) =>
+        m.oldStarterText !== m.newStarterText || m.oldText !== m.newText;
+
+    // Count changes
+    const updateChanges = toUpdate.filter(hasChanges);
+    const totalChanges = updateChanges.length + toCreate.length;
 
     return (
         <div
@@ -216,29 +407,42 @@ export default function ImportTextCsvModal({
                     {step === "upload" && (
                         <div className="space-y-4">
                             <p className="text-sm text-gray-600 dark:text-gray-400">
-                                Upload a CSV file with columns: <code className="bg-gray-100 dark:bg-gray-700 px-1 rounded">platform,date,postText</code>
+                                Upload a CSV file with columns: <code className="bg-gray-100 dark:bg-gray-700 px-1 rounded">date,platform,starterText,postText</code>
                             </p>
 
-                            <div className="border-2 border-dashed border-gray-300 dark:border-gray-600 rounded-lg p-8 text-center">
-                                <FileText className="mx-auto text-gray-400 mb-3" size={40} />
-                                <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
-                                    Select a CSV file to import
-                                </p>
-                                <input
-                                    ref={fileInputRef}
-                                    type="file"
-                                    accept=".csv,text/csv"
-                                    onChange={handleFileSelect}
-                                    className="hidden"
-                                    id="csv-file-input"
-                                />
-                                <label
-                                    htmlFor="csv-file-input"
-                                    className="inline-flex items-center gap-2 px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-lg cursor-pointer transition-colors"
-                                >
-                                    <Upload size={16} />
-                                    Choose File
-                                </label>
+                            <div
+                                {...getRootProps()}
+                                className={`
+                                    border-2 border-dashed rounded-lg p-8 text-center cursor-pointer transition-all
+                                    ${isDragActive
+                                        ? 'border-purple-500 bg-purple-50 dark:bg-purple-900/20'
+                                        : 'border-gray-300 dark:border-gray-600 hover:border-purple-400 hover:bg-gray-50 dark:hover:bg-gray-700/50'
+                                    }
+                                `}
+                            >
+                                <input {...getInputProps()} />
+                                {isDragActive ? (
+                                    <>
+                                        <Upload className="mx-auto text-purple-500 mb-3" size={40} />
+                                        <p className="text-sm font-medium text-purple-600 dark:text-purple-400">
+                                            Drop CSV file here
+                                        </p>
+                                    </>
+                                ) : (
+                                    <>
+                                        <FileText className="mx-auto text-gray-400 mb-3" size={40} />
+                                        <p className="text-sm text-gray-600 dark:text-gray-400 mb-2">
+                                            Drag & drop a CSV file here
+                                        </p>
+                                        <p className="text-xs text-gray-500 dark:text-gray-500 mb-4">
+                                            or click to browse
+                                        </p>
+                                        <span className="inline-flex items-center gap-2 px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-lg transition-colors">
+                                            <Upload size={16} />
+                                            Choose File
+                                        </span>
+                                    </>
+                                )}
                             </div>
 
                             {error && (
@@ -251,13 +455,14 @@ export default function ImportTextCsvModal({
                             )}
 
                             <div className="bg-gray-50 dark:bg-gray-700/50 rounded-lg p-4 text-xs text-gray-600 dark:text-gray-400">
-                                <p className="font-medium mb-2">CSV Format Requirements:</p>
+                                <p className="font-medium mb-2">CSV Format:</p>
                                 <ul className="list-disc list-inside space-y-1">
-                                    <li>Header row: platform,date,postText</li>
+                                    <li>Header row: date,platform,starterText,postText</li>
+                                    <li>Date: YYYY-MM-DD or M/D/YY format</li>
                                     <li>Platform: &quot;IG&quot; or &quot;FB&quot;</li>
-                                    <li>Date: YYYY-MM-DD format</li>
-                                    <li>No duplicate platform+date combinations</li>
-                                    <li>postText cannot be empty</li>
+                                    <li>starterText: guidance text (can be empty)</li>
+                                    <li>postText: caption + hashtags (can be empty)</li>
+                                    <li>New dates will create new posts</li>
                                 </ul>
                             </div>
                         </div>
@@ -267,69 +472,101 @@ export default function ImportTextCsvModal({
                         <div className="space-y-4">
                             {/* Summary */}
                             <div className="grid grid-cols-2 gap-4">
-                                <div className="bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 rounded-lg p-4">
-                                    <div className="flex items-center gap-2">
-                                        <CheckCircle className="text-emerald-500" size={18} />
-                                        <span className="text-sm font-medium text-emerald-700 dark:text-emerald-300">
-                                            {matched.length} post{matched.length !== 1 ? "s" : ""} to update
-                                        </span>
-                                    </div>
-                                </div>
-                                {skipped.length > 0 && (
-                                    <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg p-4">
+                                {updateChanges.length > 0 && (
+                                    <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4">
                                         <div className="flex items-center gap-2">
-                                            <AlertCircle className="text-amber-500" size={18} />
-                                            <span className="text-sm font-medium text-amber-700 dark:text-amber-300">
-                                                {skipped.length} row{skipped.length !== 1 ? "s" : ""} skipped (not found)
+                                            <CheckCircle className="text-blue-500" size={18} />
+                                            <span className="text-sm font-medium text-blue-700 dark:text-blue-300">
+                                                {updateChanges.length} post{updateChanges.length !== 1 ? "s" : ""} to update
+                                            </span>
+                                        </div>
+                                    </div>
+                                )}
+                                {toCreate.length > 0 && (
+                                    <div className="bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 rounded-lg p-4">
+                                        <div className="flex items-center gap-2">
+                                            <Plus className="text-emerald-500" size={18} />
+                                            <span className="text-sm font-medium text-emerald-700 dark:text-emerald-300">
+                                                {new Set(toCreate.map(c => c.date)).size} new post{new Set(toCreate.map(c => c.date)).size !== 1 ? "s" : ""} to create
                                             </span>
                                         </div>
                                     </div>
                                 )}
                             </div>
 
-                            {/* Skipped keys */}
-                            {skipped.length > 0 && (
-                                <div className="text-xs text-gray-500 dark:text-gray-400">
-                                    <p className="font-medium mb-1">Skipped keys:</p>
-                                    <p className="font-mono">{skipped.slice(0, 5).join(", ")}{skipped.length > 5 ? `, +${skipped.length - 5} more` : ""}</p>
-                                </div>
-                            )}
-
-                            {/* Example Diffs */}
-                            {exampleDiffs.length > 0 && (
-                                <div>
-                                    <p className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                                        Preview changes ({exampleDiffs.length} of {matched.filter(m => m.oldText !== m.newText).length} changes):
+                            {/* StarterText Conflicts */}
+                            {starterTextConflicts.length > 0 && (
+                                <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg p-4">
+                                    <div className="flex items-center gap-2 mb-3">
+                                        <AlertCircle className="text-amber-500" size={18} />
+                                        <span className="text-sm font-medium text-amber-700 dark:text-amber-300">
+                                            {starterTextConflicts.length} date{starterTextConflicts.length !== 1 ? "s" : ""} with different starter text in IG and FB rows
+                                        </span>
+                                    </div>
+                                    <p className="text-xs text-amber-600 dark:text-amber-400 mb-3">
+                                        Choose which starter text to use for each date:
                                     </p>
-                                    <div className="space-y-3 max-h-60 overflow-y-auto">
-                                        {exampleDiffs.map((diff, i) => (
-                                            <div
-                                                key={i}
-                                                className="bg-gray-50 dark:bg-gray-700/50 rounded-lg p-3 text-xs"
-                                            >
-                                                <div className="flex items-center gap-2 mb-2">
-                                                    <span className={`px-1.5 py-0.5 rounded font-medium ${
-                                                        diff.platform === "IG"
-                                                            ? "bg-pink-100 dark:bg-pink-900/30 text-pink-700 dark:text-pink-300"
-                                                            : "bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300"
-                                                    }`}>
-                                                        {diff.platform}
-                                                    </span>
-                                                    <span className="text-gray-500 dark:text-gray-400">{diff.date}</span>
+                                    <div className="space-y-3 max-h-48 overflow-y-auto">
+                                        {starterTextConflicts.map((conflict, idx) => (
+                                            <div key={conflict.date} className="bg-white dark:bg-gray-800 rounded-lg p-3 border border-amber-200 dark:border-amber-700">
+                                                <div className="font-medium text-sm text-gray-700 dark:text-gray-300 mb-2">
+                                                    {conflict.date}
                                                 </div>
-                                                <div className="space-y-1">
-                                                    <div className="flex items-start gap-2">
-                                                        <span className="text-red-500 font-mono w-4">-</span>
-                                                        <span className="text-gray-600 dark:text-gray-400 line-through">
-                                                            {truncateText(diff.oldText) || "(empty)"}
+                                                <div className="space-y-2">
+                                                    <label className="flex items-start gap-2 cursor-pointer">
+                                                        <input
+                                                            type="radio"
+                                                            name={`conflict-${conflict.date}`}
+                                                            checked={conflict.choice === "ig"}
+                                                            onChange={() => {
+                                                                const updated = [...starterTextConflicts];
+                                                                updated[idx] = { ...conflict, choice: "ig" };
+                                                                setStarterTextConflicts(updated);
+                                                            }}
+                                                            className="mt-1"
+                                                        />
+                                                        <div className="flex-1">
+                                                            <span className="text-xs font-medium text-pink-600 dark:text-pink-400">IG:</span>
+                                                            <p className="text-xs text-gray-600 dark:text-gray-400 break-words">
+                                                                {conflict.igText || <em className="text-gray-400">(empty)</em>}
+                                                            </p>
+                                                        </div>
+                                                    </label>
+                                                    <label className="flex items-start gap-2 cursor-pointer">
+                                                        <input
+                                                            type="radio"
+                                                            name={`conflict-${conflict.date}`}
+                                                            checked={conflict.choice === "fb"}
+                                                            onChange={() => {
+                                                                const updated = [...starterTextConflicts];
+                                                                updated[idx] = { ...conflict, choice: "fb" };
+                                                                setStarterTextConflicts(updated);
+                                                            }}
+                                                            className="mt-1"
+                                                        />
+                                                        <div className="flex-1">
+                                                            <span className="text-xs font-medium text-blue-600 dark:text-blue-400">FB:</span>
+                                                            <p className="text-xs text-gray-600 dark:text-gray-400 break-words">
+                                                                {conflict.fbText || <em className="text-gray-400">(empty)</em>}
+                                                            </p>
+                                                        </div>
+                                                    </label>
+                                                    <label className="flex items-start gap-2 cursor-pointer">
+                                                        <input
+                                                            type="radio"
+                                                            name={`conflict-${conflict.date}`}
+                                                            checked={conflict.choice === "none"}
+                                                            onChange={() => {
+                                                                const updated = [...starterTextConflicts];
+                                                                updated[idx] = { ...conflict, choice: "none" };
+                                                                setStarterTextConflicts(updated);
+                                                            }}
+                                                            className="mt-1"
+                                                        />
+                                                        <span className="text-xs text-gray-500 dark:text-gray-400">
+                                                            Don&apos;t import starter text
                                                         </span>
-                                                    </div>
-                                                    <div className="flex items-start gap-2">
-                                                        <span className="text-emerald-500 font-mono w-4">+</span>
-                                                        <span className="text-gray-900 dark:text-gray-100">
-                                                            {truncateText(diff.newText)}
-                                                        </span>
-                                                    </div>
+                                                    </label>
                                                 </div>
                                             </div>
                                         ))}
@@ -337,10 +574,68 @@ export default function ImportTextCsvModal({
                                 </div>
                             )}
 
-                            {exampleDiffs.length === 0 && matched.length > 0 && (
-                                <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4">
-                                    <p className="text-sm text-blue-700 dark:text-blue-300">
-                                        All matched posts already have the same text. No changes will be made.
+                            {/* Preview updates */}
+                            {updateChanges.length > 0 && (
+                                <div>
+                                    <p className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                                        Updates preview:
+                                    </p>
+                                    <div className="space-y-2 max-h-40 overflow-y-auto">
+                                        {updateChanges.slice(0, 5).map((diff, i) => (
+                                            <div key={i} className="bg-gray-50 dark:bg-gray-700/50 rounded-lg p-2 text-xs">
+                                                <span className="font-mono text-gray-500">{diff.date}</span>
+                                                <span className={`ml-2 px-1.5 py-0.5 rounded ${
+                                                    diff.platform === "IG"
+                                                        ? "bg-pink-100 dark:bg-pink-900/30 text-pink-700 dark:text-pink-300"
+                                                        : "bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300"
+                                                }`}>
+                                                    {diff.platform}
+                                                </span>
+                                                <span className="ml-2 text-gray-600 dark:text-gray-400">
+                                                    {truncateText(diff.newText || diff.newStarterText, 40)}
+                                                </span>
+                                            </div>
+                                        ))}
+                                        {updateChanges.length > 5 && (
+                                            <p className="text-xs text-gray-500">...and {updateChanges.length - 5} more</p>
+                                        )}
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* Preview creates */}
+                            {toCreate.length > 0 && (
+                                <div>
+                                    <p className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                                        New posts preview:
+                                    </p>
+                                    <div className="space-y-2 max-h-40 overflow-y-auto">
+                                        {toCreate.slice(0, 5).map((item, i) => (
+                                            <div key={i} className="bg-emerald-50 dark:bg-emerald-900/20 rounded-lg p-2 text-xs">
+                                                <span className="font-mono text-gray-500">{item.date}</span>
+                                                <span className={`ml-2 px-1.5 py-0.5 rounded ${
+                                                    item.platform === "IG"
+                                                        ? "bg-pink-100 dark:bg-pink-900/30 text-pink-700 dark:text-pink-300"
+                                                        : "bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300"
+                                                }`}>
+                                                    {item.platform}
+                                                </span>
+                                                <span className="ml-2 text-gray-600 dark:text-gray-400">
+                                                    {truncateText(item.newText || item.newStarterText, 40) || "(empty)"}
+                                                </span>
+                                            </div>
+                                        ))}
+                                        {toCreate.length > 5 && (
+                                            <p className="text-xs text-gray-500">...and {toCreate.length - 5} more</p>
+                                        )}
+                                    </div>
+                                </div>
+                            )}
+
+                            {totalChanges === 0 && (
+                                <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg p-4">
+                                    <p className="text-sm text-amber-700 dark:text-amber-300">
+                                        No changes detected. The CSV content matches existing posts.
                                     </p>
                                 </div>
                             )}
@@ -350,7 +645,7 @@ export default function ImportTextCsvModal({
                     {step === "applying" && (
                         <div className="py-8 text-center">
                             <div className="animate-spin rounded-full h-12 w-12 border-4 border-purple-200 border-t-purple-600 mx-auto mb-4" />
-                            <p className="text-gray-600 dark:text-gray-400">Applying updates...</p>
+                            <p className="text-gray-600 dark:text-gray-400">Applying changes...</p>
                         </div>
                     )}
                 </div>
@@ -371,8 +666,8 @@ export default function ImportTextCsvModal({
                             <button
                                 onClick={() => {
                                     setStep("upload");
-                                    setMatched([]);
-                                    setSkipped([]);
+                                    setToUpdate([]);
+                                    setToCreate([]);
                                     setError(null);
                                 }}
                                 className="px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-600 rounded-lg transition-colors"
@@ -381,11 +676,11 @@ export default function ImportTextCsvModal({
                             </button>
                             <button
                                 onClick={handleApply}
-                                disabled={matched.filter(m => m.oldText !== m.newText).length === 0}
+                                disabled={totalChanges === 0}
                                 className="px-4 py-2 text-sm font-medium rounded-lg transition-colors bg-purple-600 hover:bg-purple-700 text-white disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
                             >
                                 <ArrowRight size={16} />
-                                Apply Updates ({matched.filter(m => m.oldText !== m.newText).length})
+                                Apply ({totalChanges} change{totalChanges !== 1 ? "s" : ""})
                             </button>
                         </>
                     )}

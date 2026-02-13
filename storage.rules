@@ -10,6 +10,12 @@ service firebase.storage {
       allow read, write: if request.auth != null;
     }
 
+    // Planning page assets: planning/{workspaceId}/{monthId}/photos/{filename}
+    // and planning/{workspaceId}/{monthId}/attachments/{filename}
+    match /planning/{workspaceId}/{monthId}/{allPaths=**} {
+      allow read, write: if request.auth != null;
+    }
+
     // Legacy path (block access to prevent old paths from working)
     match /assets/{uid}/{date}/{allPaths=**} {
       // Only allow if uid matches auth (backwards compatibility during migration)

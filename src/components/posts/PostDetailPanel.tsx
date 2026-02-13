@@ -130,7 +130,7 @@ export default function PostDetailPanel({
   // Handle paste for images (only when not in a text field)
   useEffect(() => {
     if (!isOpen || !post || !workspaceId) return;
-    if (isPastInDenver(post.date)) return;
+    if (post.date && isPastInDenver(post.date)) return;
 
     const handlePaste = async (e: ClipboardEvent) => {
       // Don't intercept paste if user is in a text input
@@ -164,7 +164,7 @@ export default function PostDetailPanel({
                 compressedSize: optimized.blob.size,
               });
 
-              const storagePath = `assets/${workspaceId}/${post.date}/${optimized.fileName}`;
+              const storagePath = `assets/${workspaceId}/${post.date || "unscheduled"}/${optimized.fileName}`;
               const storageRef = ref(storage, storagePath);
               await uploadBytes(storageRef, optimized.blob);
               const downloadUrl = await getDownloadURL(storageRef);
@@ -238,7 +238,7 @@ export default function PostDetailPanel({
     async (acceptedFiles: File[]) => {
       if (acceptedFiles.length === 0 || !post || !workspaceId) return;
       // Block image upload for past posts
-      if (isPastInDenver(post.date)) return;
+      if (post.date && isPastInDenver(post.date)) return;
 
       const file = acceptedFiles[0];
       setLocalImageUrl(URL.createObjectURL(file));
@@ -256,7 +256,7 @@ export default function PostDetailPanel({
         });
 
         // Upload to storage
-        const storagePath = `assets/${workspaceId}/${post.date}/${optimized.fileName}`;
+        const storagePath = `assets/${workspaceId}/${post.date || "unscheduled"}/${optimized.fileName}`;
         const storageRef = ref(storage, storagePath);
         await uploadBytes(storageRef, optimized.blob);
         const downloadUrl = await getDownloadURL(storageRef);
@@ -294,7 +294,7 @@ export default function PostDetailPanel({
     [post, workspaceId]
   );
 
-  const isImageUploadDisabled = isPastInDenver(post?.date || "");
+  const isImageUploadDisabled = post?.date ? isPastInDenver(post.date) : false;
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
@@ -343,7 +343,7 @@ export default function PostDetailPanel({
       });
 
       // Upload to storage
-      const storagePath = `assets/${workspaceId}/${post.date}/${optimized.fileName}`;
+      const storagePath = `assets/${workspaceId}/${post.date || "unscheduled"}/${optimized.fileName}`;
       const storageRef = ref(storage, storagePath);
       await uploadBytes(storageRef, optimized.blob);
       const downloadUrl = await getDownloadURL(storageRef);
@@ -387,7 +387,7 @@ export default function PostDetailPanel({
       const optimized = await optimizeImage(croppedBlob, "cropped-image.webp");
 
       // Upload to storage
-      const storagePath = `assets/${workspaceId}/${post.date}/${optimized.fileName}`;
+      const storagePath = `assets/${workspaceId}/${post.date || "unscheduled"}/${optimized.fileName}`;
       const storageRef = ref(storage, storagePath);
       await uploadBytes(storageRef, optimized.blob);
       const downloadUrl = await getDownloadURL(storageRef);
@@ -600,14 +600,14 @@ export default function PostDetailPanel({
   if (!post) return null;
 
   const currentStatusIndex = statusSteps.findIndex((s) => s.key === post.status);
-  const isPastPost = isPastInDenver(post.date);
+  const isPastPost = post.date ? isPastInDenver(post.date) : false;
 
   return (
     <>
       <SlidePanel
         isOpen={isOpen}
         onClose={onClose}
-        title={formatDisplayDate(post.date)}
+        title={post.date ? formatDisplayDate(post.date) : "Unscheduled"}
         width="lg"
       >
         <div className="flex flex-col h-full">
@@ -1007,7 +1007,7 @@ export default function PostDetailPanel({
       <ConfirmModal
         open={showDeleteConfirm}
         title="Delete Post?"
-        description={`Are you sure you want to delete the post for ${formatDisplayDate(post.date)}? This cannot be undone.`}
+        description={`Are you sure you want to delete the post for ${post.date ? formatDisplayDate(post.date) : "this unscheduled post"}? This cannot be undone.`}
         confirmText="Delete"
         cancelText="Cancel"
         onConfirm={handleDelete}

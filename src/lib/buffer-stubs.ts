@@ -38,6 +38,13 @@ export function buildBufferText(caption: string, hashtags: string[]): string {
  * Stubs sending a post to Buffer.
  */
 export async function sendToBufferStub(post: PostDay): Promise<BufferResult> {
+    if (!post.date) {
+        return {
+            success: false,
+            message: "Post has no date assigned."
+        };
+    }
+
     if (!isStrictlyFutureInDenver(post.date)) {
         return {
             success: false,

@@ -44,10 +44,11 @@ export async function createExportBatch(params: {
     } = params;
 
     // Calculate date range from exported posts
-    const exportedPosts = posts.filter((p) =>
-        exportedPostIds.includes(p.docId || p.date)
-    );
-    const dates = exportedPosts.map((p) => p.date).sort();
+    const exportedPosts = posts.filter((p) => {
+        const postId = p.docId || p.date;
+        return postId && exportedPostIds.includes(postId);
+    });
+    const dates = exportedPosts.map((p) => p.date).filter((d): d is string => d !== null).sort();
     const dateRange = {
         start: dates[0] || "",
         end: dates[dates.length - 1] || "",
@@ -81,7 +82,10 @@ export async function createExportBatch(params: {
     // Update each exported post with lifecycle metadata
     for (const postId of exportedPostIds) {
         const postRef = doc(db, "workspaces", workspaceId, "post_days", postId);
-        const post = posts.find((p) => (p.docId || p.date) === postId);
+        const post = posts.find((p) => {
+            const pId = p.docId || p.date;
+            return pId === postId;
+        });
         const currentStatus = post?.lifecycleStatus;
 
         // Determine new status: preserve "uploaded" or "posted" if already set

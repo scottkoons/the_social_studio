@@ -7,7 +7,7 @@ import { PostDay } from "@/lib/types";
 import { getTodayInDenver } from "@/lib/utils";
 
 interface WeekPreviewProps {
-  posts: PostDay[];
+  posts: (PostDay & { date: string })[];
 }
 
 // Map post status to StatusDot status

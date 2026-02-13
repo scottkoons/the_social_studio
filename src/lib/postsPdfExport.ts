@@ -70,6 +70,9 @@ export function groupPostsByMonth(posts: PostDay[]): Map<string, PostDay[]> {
     const grouped = new Map<string, PostDay[]>();
 
     for (const post of posts) {
+        // Skip unscheduled posts (null date)
+        if (!post.date) continue;
+
         const date = parseISO(post.date);
         const denverDate = toZonedTime(date, DENVER_TZ);
         const monthKey = format(denverDate, "yyyy-MM");
@@ -82,7 +85,7 @@ export function groupPostsByMonth(posts: PostDay[]): Map<string, PostDay[]> {
 
     // Sort posts within each month by date
     for (const [key, monthPosts] of grouped) {
-        monthPosts.sort((a, b) => a.date.localeCompare(b.date));
+        monthPosts.sort((a, b) => (a.date || "").localeCompare(b.date || ""));
         grouped.set(key, monthPosts);
     }
 
@@ -103,11 +106,14 @@ export function getMonthLabel(monthKey: string, isContinuation = false): string 
  * Generates PDF filename based on date range.
  */
 export function getPostsPdfFilename(posts: PostDay[]): string {
-    if (posts.length === 0) {
+    // Filter to only posts with dates
+    const scheduledPosts = posts.filter((p): p is PostDay & { date: string } => p.date !== null);
+
+    if (scheduledPosts.length === 0) {
         return `posts-pdf-${format(new Date(), "yyyy-MM")}.pdf`;
     }
 
-    const dates = posts.map(p => p.date).sort();
+    const dates = scheduledPosts.map(p => p.date).sort();
     const startMonth = format(toZonedTime(parseISO(dates[0]), DENVER_TZ), "yyyy-MM");
     const endMonth = format(toZonedTime(parseISO(dates[dates.length - 1]), DENVER_TZ), "yyyy-MM");
 
@@ -149,10 +155,13 @@ export interface PdfPage {
 
 /**
  * Paginates posts into pages (6 posts per page).
+ * Only includes scheduled posts (non-null dates).
  */
 export function paginatePosts(posts: PostDay[]): PdfPage[] {
     const pages: PdfPage[] = [];
-    const sortedPosts = [...posts].sort((a, b) => a.date.localeCompare(b.date));
+    // Filter to only scheduled posts and sort by date
+    const scheduledPosts = posts.filter((p): p is PostDay & { date: string } => p.date !== null);
+    const sortedPosts = [...scheduledPosts].sort((a, b) => a.date.localeCompare(b.date));
 
     let remaining = sortedPosts;
     while (remaining.length > 0) {
@@ -193,6 +202,10 @@ function formatTime(time: string | undefined, fallback = "12:00PM"): string {
  *    IG: 9:25AM"
  */
 export function formatDateTimeForTable(post: PostDay): string {
+    // Guard for unscheduled posts (shouldn't happen in PDF export)
+    if (!post.date) {
+        return "Unscheduled";
+    }
     const date = parseISO(post.date);
     const denverDate = toZonedTime(date, DENVER_TZ);
     const dateStr = format(denverDate, "M/dd/yy");

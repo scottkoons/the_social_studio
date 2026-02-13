@@ -39,7 +39,7 @@ export default function PostDetailModal({ isOpen, onClose, post, imageUrl, ai }:
                     <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-primary)]">
                         <div>
                             <h2 className="text-lg font-semibold text-[var(--text-primary)]">
-                                {formatDisplayDate(post.date)}
+                                {post.date ? formatDisplayDate(post.date) : "Unscheduled"}
                             </h2>
                             <div className="flex items-center gap-3 mt-1 text-sm text-[var(--text-secondary)]">
                                 {post.postingTimeIg && (
@@ -170,7 +170,7 @@ export default function PostDetailModal({ isOpen, onClose, post, imageUrl, ai }:
                     isOpen={showImagePreview}
                     onClose={() => setShowImagePreview(false)}
                     imageUrl={imageUrl}
-                    title={`${formatDisplayDate(post.date)} - Image`}
+                    title={`${post.date ? formatDisplayDate(post.date) : "Unscheduled"} - Image`}
                 />
             )}
         </>

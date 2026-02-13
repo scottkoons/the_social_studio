@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
-import { X, Download, Instagram, Facebook, FileText, AlertCircle } from "lucide-react";
+import { useState, useEffect, useCallback, useMemo } from "react";
+import { X, Download, Instagram, Facebook, FileText, AlertCircle, CalendarDays } from "lucide-react";
 import { PostDay } from "@/lib/types";
 import {
     generateBufferCsv,
@@ -14,6 +14,10 @@ import {
 } from "@/lib/bufferCsvExport";
 import { createExportBatch } from "@/lib/lifecycleService";
 import { useAuth } from "@/context/AuthContext";
+import { db } from "@/lib/firebase";
+import { doc, writeBatch, serverTimestamp } from "firebase/firestore";
+
+type ExportScope = "unpublished" | "dateRange" | "all";
 
 interface BufferExportModalProps {
     open: boolean;
@@ -40,6 +44,47 @@ export default function BufferExportModal({
         new Set(["instagram", "facebook"])
     );
     const [isExporting, setIsExporting] = useState(false);
+
+    // Scope state
+    const [exportScope, setExportScope] = useState<ExportScope>("unpublished");
+    const [startDate, setStartDate] = useState("");
+    const [endDate, setEndDate] = useState("");
+
+    // Compute date bounds from posts for default date range values
+    const dateBounds = useMemo(() => {
+        const dates = posts.map((p) => p.date).filter((d): d is string => d !== null).sort();
+        return { min: dates[0] || "", max: dates[dates.length - 1] || "" };
+    }, [posts]);
+
+    // Initialize date range defaults when posts change
+    useEffect(() => {
+        if (dateBounds.min && !startDate) setStartDate(dateBounds.min);
+        if (dateBounds.max && !endDate) setEndDate(dateBounds.max);
+    }, [dateBounds.min, dateBounds.max]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    // Reset scope state when modal opens
+    useEffect(() => {
+        if (open) {
+            setExportScope("unpublished");
+            setStartDate(dateBounds.min);
+            setEndDate(dateBounds.max);
+        }
+    }, [open, dateBounds.min, dateBounds.max]);
+
+    // Filter posts based on scope
+    const scopedPosts = useMemo(() => {
+        switch (exportScope) {
+            case "unpublished":
+                return posts.filter((p) => p.status !== "sent");
+            case "dateRange":
+                return posts.filter((p) => {
+                    if (!p.date) return false;
+                    return p.date >= startDate && p.date <= endDate;
+                });
+            case "all":
+                return posts;
+        }
+    }, [posts, exportScope, startDate, endDate]);
 
     // Handle ESC key
     const handleKeyDown = useCallback(
@@ -86,7 +131,7 @@ export default function BufferExportModal({
     };
 
     // Calculate preview stats using the same resolver as export
-    const postsWithImages = posts.filter((p) => {
+    const postsWithImages = scopedPosts.filter((p) => {
         const hasImage = postHasImage(p, imageUrls);
         // DEBUG: Log posts counted as missing image
         if (!hasImage && !imageUrlsLoading) {
@@ -103,7 +148,7 @@ export default function BufferExportModal({
         (p) => p.ai?.ig?.caption || p.ai?.fb?.caption
     );
     const eligibleCount = postsWithCaption.length;
-    const skippedNoImage = posts.length - postsWithImages.length;
+    const skippedNoImage = scopedPosts.length - postsWithImages.length;
     const skippedNoCaption = postsWithImages.length - postsWithCaption.length;
 
     const handleExport = async () => {
@@ -121,7 +166,7 @@ export default function BufferExportModal({
             if (platforms.length === 1) {
                 // Single platform: download CSV directly
                 const platform = platforms[0];
-                const result = generateBufferCsv(posts, platform, imageUrls);
+                const result = generateBufferCsv(scopedPosts, platform, imageUrls);
                 const filename = getExportFilename(platform);
                 downloadCsv(result.csv, filename);
 
@@ -140,7 +185,7 @@ export default function BufferExportModal({
                         skippedNoImage,
                         skippedNoCaption,
                         filenames,
-                        posts,
+                        posts: scopedPosts,
                     });
                 }
 
@@ -152,7 +197,7 @@ export default function BufferExportModal({
             } else {
                 // Multiple platforms: generate ZIP
                 const { blob, summary } = await generateMultiPlatformZip(
-                    posts,
+                    scopedPosts,
                     platforms,
                     imageUrls
                 );
@@ -174,7 +219,7 @@ export default function BufferExportModal({
                         skippedNoImage,
                         skippedNoCaption,
                         filenames,
-                        posts,
+                        posts: scopedPosts,
                     });
                 }
 
@@ -183,6 +228,19 @@ export default function BufferExportModal({
                     skipped: summary.skippedNoImage + summary.skippedNoCaption,
                     exportedPostIds,
                 });
+            }
+
+            // Mark exported posts as "sent"
+            if (workspaceId && exportedPostIds.length > 0) {
+                const sentBatch = writeBatch(db);
+                for (const postId of exportedPostIds) {
+                    const postRef = doc(db, "workspaces", workspaceId, "post_days", postId);
+                    sentBatch.update(postRef, {
+                        status: "sent",
+                        updatedAt: serverTimestamp(),
+                    });
+                }
+                await sentBatch.commit();
             }
 
             onClose();
@@ -220,6 +278,52 @@ export default function BufferExportModal({
                     <p className="text-sm text-gray-600">
                         Export posts as CSV files for Buffer&apos;s Bulk Upload feature.
                     </p>
+
+                    {/* Post Scope Selection */}
+                    <div className="space-y-2">
+                        <label className="text-sm font-medium text-gray-700">
+                            Post scope:
+                        </label>
+                        <div className="flex gap-2">
+                            {(
+                                [
+                                    { value: "unpublished", label: "All unpublished" },
+                                    { value: "dateRange", label: "Date range" },
+                                    { value: "all", label: "All posts" },
+                                ] as const
+                            ).map((opt) => (
+                                <button
+                                    key={opt.value}
+                                    onClick={() => setExportScope(opt.value)}
+                                    className={`px-3 py-1.5 text-sm rounded-lg border transition-all ${
+                                        exportScope === opt.value
+                                            ? "border-teal-500 bg-teal-50 text-teal-700 font-medium"
+                                            : "border-gray-200 bg-white text-gray-600 hover:border-gray-300"
+                                    }`}
+                                >
+                                    {opt.label}
+                                </button>
+                            ))}
+                        </div>
+                        {exportScope === "dateRange" && (
+                            <div className="flex items-center gap-2 mt-2">
+                                <CalendarDays size={14} className="text-gray-400 shrink-0" />
+                                <input
+                                    type="date"
+                                    value={startDate}
+                                    onChange={(e) => setStartDate(e.target.value)}
+                                    className="px-2 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500 focus:border-transparent"
+                                />
+                                <span className="text-sm text-gray-400">to</span>
+                                <input
+                                    type="date"
+                                    value={endDate}
+                                    onChange={(e) => setEndDate(e.target.value)}
+                                    className="px-2 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500 focus:border-transparent"
+                                />
+                            </div>
+                        )}
+                    </div>
 
                     {/* Platform Selection */}
                     <div className="space-y-2">

@@ -106,12 +106,14 @@ export default function DashboardPage() {
   const today = getTodayInDenver();
 
   const stats = useMemo(() => {
-    const futurePosts = posts.filter((p) => p.date >= today);
+    // Filter to only posts with dates for scheduling comparisons
+    const scheduledPosts = posts.filter((p): p is PostDay & { date: string } => p.date !== null);
+    const futurePosts = scheduledPosts.filter((p) => p.date >= today);
     const futureDates = new Set(futurePosts.map((p) => p.date));
 
     // Status counts by unique dates
-    const statusByDate = new Map<string, PostDay>();
-    posts.forEach((p) => {
+    const statusByDate = new Map<string, PostDay & { date: string }>();
+    scheduledPosts.forEach((p) => {
       if (!statusByDate.has(p.date) || p.platform === "facebook") {
         statusByDate.set(p.date, p);
       }
@@ -146,14 +148,14 @@ export default function DashboardPage() {
     };
   }, [posts, today]);
 
-  // Get future posts for generation and export
+  // Get future posts for generation and export (only scheduled posts)
   const futurePosts = useMemo(() => {
-    return posts.filter((p) => p.date >= today);
+    return posts.filter((p): p is PostDay & { date: string } => p.date !== null && p.date >= today);
   }, [posts, today]);
 
-  // Existing dates for add post modal validation
+  // Existing dates for add post modal validation (only scheduled posts)
   const existingDates = useMemo(() => {
-    return new Set(posts.map((p) => p.date));
+    return new Set(posts.filter((p) => p.date !== null).map((p) => p.date as string));
   }, [posts]);
 
   // Handle Generate All
@@ -242,7 +244,7 @@ export default function DashboardPage() {
   // Loading state
   if (workspaceLoading || !workspaceId) {
     return (
-      <div className="p-4 md:p-8 max-w-5xl mx-auto">
+      <div className="p-4 md:p-8 max-w-[1400px] mx-auto">
         <Surface bordered padding="lg">
           <div className="py-16 text-center">
             <div className="animate-spin rounded-full h-8 w-8 border-2 border-[var(--border-primary)] border-t-[var(--accent-primary)] mx-auto mb-4" />
@@ -254,7 +256,7 @@ export default function DashboardPage() {
   }
 
   return (
-    <div className="p-4 md:p-8 max-w-5xl mx-auto">
+    <div className="p-4 md:p-8 max-w-[1400px] mx-auto">
       {/* Header */}
       <div className="mb-8">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -320,7 +322,7 @@ export default function DashboardPage() {
             {/* Week Preview */}
             <Surface bordered padding="md">
               <h2 className="text-sm font-medium text-[var(--text-primary)] mb-4">This Week</h2>
-              <WeekPreview posts={posts.filter((p) => p.date >= today)} />
+              <WeekPreview posts={posts.filter((p): p is PostDay & { date: string } => p.date !== null && p.date >= today)} />
               <div className="mt-4 pt-4 border-t border-[var(--border-secondary)]">
                 <button
                   onClick={() => router.push("/posts")}

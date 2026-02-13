@@ -126,6 +126,12 @@ export function generateBufferCsv(
     const exportedPostIds: string[] = [];
 
     for (const post of posts) {
+        // Skip posts with null dates
+        if (!post.date) {
+            console.debug("[BufferExport] Skipped - no date:", { postId: post.docId });
+            continue;
+        }
+
         const postId = getPostDocId(post);
         // Resolve image URL (check post.imageUrl first, then asset lookup)
         const imageUrl = resolveImageUrl(post, imageUrls);

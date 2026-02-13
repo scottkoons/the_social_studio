@@ -20,6 +20,8 @@ interface GenerateAllResult {
   failed: number;
 }
 
+export type GeneratePlatform = "ig" | "fb" | "both";
+
 interface UseGenerateAllPostsOptions {
   workspaceId: string | null;
   emojiStyle?: EmojiStyle;
@@ -27,7 +29,7 @@ interface UseGenerateAllPostsOptions {
 }
 
 interface UseGenerateAllPostsReturn {
-  generateAll: (posts: PostDay[]) => Promise<GenerateAllResult>;
+  generateAll: (posts: PostDay[], platform?: GeneratePlatform) => Promise<GenerateAllResult>;
   isGenerating: boolean;
 }
 
@@ -43,7 +45,7 @@ export function useGenerateAllPosts({
   const [isGenerating, setIsGenerating] = useState(false);
 
   const generateAll = useCallback(
-    async (posts: PostDay[]): Promise<GenerateAllResult> => {
+    async (posts: PostDay[], platform: GeneratePlatform = "both"): Promise<GenerateAllResult> => {
       if (!workspaceId || isGenerating || posts.length === 0) {
         return { generated: 0, skipped: 0, failed: 0 };
       }
@@ -60,6 +62,7 @@ export function useGenerateAllPosts({
           requestId?: string;
           emojiStyle?: EmojiStyle;
           avoidWords?: string;
+          platforms?: string[];
         },
         GeneratePostCopyResponse
       >(functions, "generatePostCopy");
@@ -72,7 +75,18 @@ export function useGenerateAllPosts({
 
       // Pre-filter posts
       for (const post of posts) {
-        const isPast = isPostPastDue(post);
+        // Skip posts with null dates
+        if (!post.date) {
+          skipped++;
+          continue;
+        }
+
+        const isPast = isPostPastDue({
+          date: post.date,
+          postingTime: post.postingTime,
+          postingTimeIg: post.postingTimeIg,
+          postingTimeFb: post.postingTimeFb,
+        });
         if (isPast && post.status !== "sent") {
           skipped++;
           continue;
@@ -93,6 +107,9 @@ export function useGenerateAllPosts({
       const queue = [...toProcess];
       const inFlight: Promise<void>[] = [];
 
+      // Convert platform selection to array for cloud function
+      const platformsArray = platform === "both" ? ["ig", "fb"] : [platform];
+
       const processOne = async (post: PostDay) => {
         const docId = getPostDocId(post);
 
@@ -106,6 +123,7 @@ export function useGenerateAllPosts({
             requestId: crypto.randomUUID(),
             emojiStyle,
             avoidWords,
+            platforms: platformsArray,
           });
           generated++;
         } catch (err) {

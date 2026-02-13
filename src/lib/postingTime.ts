@@ -236,6 +236,11 @@ export function ensurePostingTime(post: PostDay): PostDay {
         return post;
     }
 
+    // Can't generate posting time for unscheduled posts
+    if (!post.date) {
+        return post;
+    }
+
     // Generate time using date as seed for stability
     const postingTime = randomTimeInWindow5Min(post.date, post.date);
 

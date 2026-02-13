@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useAuth } from "@/context/AuthContext";
 import { usePathname } from "next/navigation";
 import Image from "next/image";
-import { LogOut, Settings, LayoutDashboard, FileText, Menu, X } from "lucide-react";
+import { LogOut, Settings, LayoutDashboard, FileText, Menu, X, Calendar } from "lucide-react";
 import ThemeToggle from "@/components/ui/ThemeToggle";
 
 export default function Navbar() {
@@ -15,9 +15,10 @@ export default function Navbar() {
 
     if (!user || pathname === "/login") return null;
 
-    // V2 Navigation: 3 items only
+    // V3 Navigation: Dashboard, Planning, Posts, Settings
     const navItems = [
         { name: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
+        { name: "Planning", href: "/planning", icon: Calendar },
         { name: "Posts", href: "/posts", icon: FileText },
         { name: "Settings", href: "/settings", icon: Settings },
     ];

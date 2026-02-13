@@ -14,6 +14,8 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
     // Compiled Cloud Functions output
     "functions/lib/**",
+    // PDF.js worker (minified library file)
+    "public/pdf.worker.min.mjs",
   ]),
   // Custom rule overrides
   {

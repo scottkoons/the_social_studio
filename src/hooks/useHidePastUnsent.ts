@@ -29,6 +29,8 @@ export function useHidePastUnsent(posts: PostDay[]): UseHidePastUnsentResult {
         return posts.filter((p) => {
             // Never hide sent posts or future/today posts
             if (p.status === "sent") return true;
+            // Posts with null dates are treated as past (hidden if unsent)
+            if (!p.date) return false;
             if (p.date >= todayStr) return true;
             // Hide past unsent posts
             return false;
@@ -52,6 +54,8 @@ export function filterPastUnsent(posts: PostDay[], hidePastUnsent: boolean): Pos
     const todayStr = getTodayInDenver();
     return posts.filter((p) => {
         if (p.status === "sent") return true;
+        // Posts with null dates are treated as past (hidden if unsent)
+        if (!p.date) return false;
         if (p.date >= todayStr) return true;
         return false;
     });
@@ -61,6 +65,8 @@ export function filterPastUnsent(posts: PostDay[], hidePastUnsent: boolean): Pos
  * Check if a single post should be hidden based on past unsent logic.
  */
 export function isPostPastUnsent(post: PostDay): boolean {
+    // Posts with null dates are considered past
+    if (!post.date) return post.status !== "sent";
     const todayStr = getTodayInDenver();
     return post.date < todayStr && post.status !== "sent";
 }

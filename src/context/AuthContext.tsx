@@ -86,11 +86,52 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 }
 
                 if (existingWorkspaceId) {
-                    // User already has a workspace - use it directly
-                    // Do NOT read the workspace doc (we don't have permission yet if member doc is missing)
-                    setWorkspaceId(existingWorkspaceId);
-                    setWorkspaceLoading(false);
-                    return;
+                    // User already has a workspace - verify membership exists
+                    // If membership is missing, create it (fixes orphaned users)
+                    const memberRef = doc(db, "workspaces", existingWorkspaceId, "members", currentUid);
+                    const memberDoc = await getDoc(memberRef);
+
+                    if (!memberDoc.exists()) {
+                        console.log("[AuthContext] Membership document missing, attempting to repair...");
+                        // Check if workspace exists first
+                        const wsRef = doc(db, "workspaces", existingWorkspaceId);
+                        const wsDoc = await getDoc(wsRef);
+
+                        if (wsDoc.exists()) {
+                            const wsData = wsDoc.data();
+                            // Only repair if this user is the owner
+                            if (wsData.ownerUid === currentUid) {
+                                console.log("[AuthContext] User is workspace owner, creating membership...");
+                                await setDoc(memberRef, {
+                                    uid: currentUid,
+                                    role: "owner",
+                                    createdAt: serverTimestamp(),
+                                    repairedAt: serverTimestamp(),
+                                });
+                                console.log("[AuthContext] Membership repaired successfully");
+                            } else {
+                                console.error("[AuthContext] User is not workspace owner, cannot repair membership");
+                                setWorkspaceError("You don't have access to this workspace. Please contact the owner.");
+                                setWorkspaceLoading(false);
+                                return;
+                            }
+                        } else {
+                            console.error("[AuthContext] Workspace does not exist, clearing user profile");
+                            // Clear the stale workspace reference
+                            await setDoc(userRef, {
+                                defaultWorkspaceId: null,
+                                updatedAt: serverTimestamp(),
+                            }, { merge: true });
+                            // Let the bootstrap continue to create a new workspace
+                            existingWorkspaceId = null;
+                        }
+                    }
+
+                    if (existingWorkspaceId) {
+                        setWorkspaceId(existingWorkspaceId);
+                        setWorkspaceLoading(false);
+                        return;
+                    }
                 }
 
                 // Step 2: No workspace exists - create one

@@ -1,8 +1,55 @@
 import { PostDay, getPostDocId } from "./types";
 
+/**
+ * Normalizes various date formats to YYYY-MM-DD.
+ * Supports:
+ * - YYYY-MM-DD (pass through)
+ * - M/D/YY or MM/DD/YY (e.g., 2/3/26 -> 2026-02-03)
+ * - M/D/YYYY or MM/DD/YYYY (e.g., 2/3/2026 -> 2026-02-03)
+ * Returns null if format is not recognized.
+ */
+function normalizeDateFormat(input: string): string | null {
+    const trimmed = input.trim();
+
+    // Already in YYYY-MM-DD format
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+        return trimmed;
+    }
+
+    // M/D/YY or MM/DD/YY format (e.g., 2/3/26)
+    const shortMatch = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2})$/);
+    if (shortMatch) {
+        const month = parseInt(shortMatch[1], 10);
+        const day = parseInt(shortMatch[2], 10);
+        let year = parseInt(shortMatch[3], 10);
+
+        // Convert 2-digit year to 4-digit (assume 20xx for years 00-99)
+        year = year < 100 ? 2000 + year : year;
+
+        if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+            return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+        }
+    }
+
+    // M/D/YYYY or MM/DD/YYYY format (e.g., 2/3/2026)
+    const longMatch = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (longMatch) {
+        const month = parseInt(longMatch[1], 10);
+        const day = parseInt(longMatch[2], 10);
+        const year = parseInt(longMatch[3], 10);
+
+        if (month >= 1 && month <= 12 && day >= 1 && day <= 31 && year >= 2000) {
+            return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+        }
+    }
+
+    return null;
+}
+
 export interface TextCsvRow {
-    platform: "IG" | "FB";
     date: string;
+    platform: "IG" | "FB";
+    starterText: string;
     postText: string;
 }
 
@@ -15,8 +62,8 @@ export interface ParseResult {
 export interface ImportValidationResult {
     valid: boolean;
     error?: string;
-    matched: ImportMatch[];
-    skipped: string[]; // keys not found in posts
+    toUpdate: ImportMatch[];
+    toCreate: ImportMatch[];
 }
 
 export interface ImportMatch {
@@ -24,6 +71,8 @@ export interface ImportMatch {
     postId: string;
     platform: "IG" | "FB";
     date: string;
+    oldStarterText: string;
+    newStarterText: string;
     oldText: string;
     newText: string;
 }
@@ -43,32 +92,51 @@ function escapeCsvField(value: string): string {
 }
 
 /**
+ * Combines caption and hashtags into a single post text.
+ */
+function buildPostText(caption: string, hashtags: string[]): string {
+    const hashtagStr = hashtags.join(" ");
+    if (caption && hashtagStr) {
+        return `${caption}\n\n${hashtagStr}`;
+    }
+    return caption || hashtagStr;
+}
+
+/**
  * Generates a CSV string for text export.
+ * Format: date,platform,starterText,postText
  */
 export function generateTextCsv(posts: PostDay[]): string {
-    const header = "platform,date,postText";
+    const header = "date,platform,starterText,postText";
     const rows: string[] = [header];
 
     for (const post of posts) {
-        // For each post, export both IG and FB captions if they exist
+        const starterText = post.starterText || "";
         const igCaption = post.ai?.ig?.caption || "";
+        const igHashtags = post.ai?.ig?.hashtags || [];
         const fbCaption = post.ai?.fb?.caption || "";
+        const fbHashtags = post.ai?.fb?.hashtags || [];
 
-        // Export IG row
-        if (igCaption) {
+        const igText = buildPostText(igCaption, igHashtags);
+        const fbText = buildPostText(fbCaption, fbHashtags);
+
+        // Export IG row if has content (or starterText)
+        if (igText || starterText) {
             rows.push([
-                "IG",
                 post.date,
-                escapeCsvField(igCaption),
+                "IG",
+                escapeCsvField(starterText),
+                escapeCsvField(igText),
             ].join(","));
         }
 
-        // Export FB row
-        if (fbCaption) {
+        // Export FB row if has content (or starterText)
+        if (fbText || starterText) {
             rows.push([
-                "FB",
                 post.date,
-                escapeCsvField(fbCaption),
+                "FB",
+                escapeCsvField(starterText),
+                escapeCsvField(fbText),
             ].join(","));
         }
     }
@@ -136,7 +204,6 @@ function parseFullCsv(content: string): string[][] {
 
         // Count quotes to determine if we're inside a quoted field
         const quoteCount = (currentLine.match(/"/g) || []).length;
-        // Subtract escaped quotes (pairs of quotes inside quoted strings)
         // Simple heuristic: if odd number of quotes, we're still inside a quoted field
         inQuotes = quoteCount % 2 !== 0;
 
@@ -158,25 +225,44 @@ function parseFullCsv(content: string): string[][] {
 
 /**
  * Parses a text CSV file content.
+ * Format: date,platform,starterText,postText
  */
 export function parseTextCsv(content: string): ParseResult {
-    const rows = parseFullCsv(content);
+    // Remove BOM if present (Excel adds this)
+    let cleanContent = content;
+    if (content.charCodeAt(0) === 0xFEFF) {
+        cleanContent = content.slice(1);
+        console.log("[CSV Parse] Removed BOM");
+    }
+
+    console.log("[CSV Parse] Content length:", cleanContent.length);
+    console.log("[CSV Parse] First 300 chars:", JSON.stringify(cleanContent.slice(0, 300)));
+    console.log("[CSV Parse] First 10 char codes:", Array.from(cleanContent.slice(0, 10)).map(c => c.charCodeAt(0)));
+
+    const rows = parseFullCsv(cleanContent);
+    console.log("[CSV Parse] Parsed rows:", rows.length);
+    if (rows.length > 0) {
+        console.log("[CSV Parse] Header row:", JSON.stringify(rows[0]));
+        console.log("[CSV Parse] First data row:", rows.length > 1 ? JSON.stringify(rows[1]) : "none");
+    }
 
     if (rows.length === 0) {
         return { success: false, error: "CSV file is empty" };
     }
 
-    // Validate header
-    const header = rows[0].map(h => h.toLowerCase().trim());
-    const expectedHeader = ["platform", "date", "posttext"];
+    // Validate header - be more flexible with matching
+    const header = rows[0].map(h => h.toLowerCase().trim().replace(/[^a-z]/g, ''));
+    console.log("[CSV Parse] Normalized header:", header);
+    const expectedHeader = ["date", "platform", "startertext", "posttext"];
 
-    if (header.length < 3 ||
+    if (header.length < 4 ||
         header[0] !== expectedHeader[0] ||
         header[1] !== expectedHeader[1] ||
-        header[2] !== expectedHeader[2]) {
+        header[2] !== expectedHeader[2] ||
+        header[3] !== expectedHeader[3]) {
         return {
             success: false,
-            error: `Invalid header. Expected: platform,date,postText. Got: ${rows[0].join(",")}`,
+            error: `Invalid header. Expected: date,platform,starterText,postText. Got: ${rows[0].join(",")}`,
         };
     }
 
@@ -186,16 +272,26 @@ export function parseTextCsv(content: string): ParseResult {
     for (let i = 1; i < rows.length; i++) {
         const row = rows[i];
 
-        if (row.length < 3) {
+        if (row.length < 4) {
             return {
                 success: false,
-                error: `Row ${i + 1} has insufficient columns (expected 3, got ${row.length})`,
+                error: `Row ${i + 1} has insufficient columns (expected 4, got ${row.length})`,
             };
         }
 
-        const platform = row[0].toUpperCase().trim();
-        const date = row[1].trim();
-        const postText = row[2];
+        const rawDate = row[0].trim();
+        const platform = row[1].toUpperCase().trim();
+        const starterText = row[2] || "";
+        const postText = row[3] || "";
+
+        // Convert date to YYYY-MM-DD format (handle multiple input formats)
+        const date = normalizeDateFormat(rawDate);
+        if (!date) {
+            return {
+                success: false,
+                error: `Row ${i + 1}: Invalid date format "${rawDate}". Supported formats: YYYY-MM-DD, M/D/YY, MM/DD/YYYY.`,
+            };
+        }
 
         // Validate platform
         if (platform !== "IG" && platform !== "FB") {
@@ -205,35 +301,20 @@ export function parseTextCsv(content: string): ParseResult {
             };
         }
 
-        // Validate date format (YYYY-MM-DD)
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-            return {
-                success: false,
-                error: `Row ${i + 1}: Invalid date format "${date}". Must be YYYY-MM-DD.`,
-            };
-        }
-
-        // Check for empty postText
-        if (!postText || postText.trim() === "") {
-            return {
-                success: false,
-                error: `Row ${i + 1}: postText cannot be empty. This would wipe existing content.`,
-            };
-        }
-
         // Check for duplicate keys
-        const key = `${platform}|${date}`;
+        const key = `${date}|${platform}`;
         if (seenKeys.has(key)) {
             return {
                 success: false,
-                error: `Duplicate key found: ${platform} on ${date}. Each platform+date combination must be unique.`,
+                error: `Duplicate key found: ${platform} on ${date}. Each date+platform combination must be unique.`,
             };
         }
         seenKeys.add(key);
 
         dataRows.push({
-            platform: platform as "IG" | "FB",
             date,
+            platform: platform as "IG" | "FB",
+            starterText,
             postText,
         });
     }
@@ -245,7 +326,7 @@ export function parseTextCsv(content: string): ParseResult {
  * Builds a key for matching posts.
  */
 export function buildKey(platform: "IG" | "FB", date: string): string {
-    return `${platform}|${date}`;
+    return `${date}|${platform}`;
 }
 
 /**
@@ -255,38 +336,55 @@ export function validateImport(
     csvRows: TextCsvRow[],
     posts: PostDay[]
 ): ImportValidationResult {
-    const matched: ImportMatch[] = [];
-    const skipped: string[] = [];
+    const toUpdate: ImportMatch[] = [];
+    const toCreate: ImportMatch[] = [];
 
-    // Build a map of posts by platform+date key
-    const postMap = new Map<string, { post: PostDay; postId: string }>();
+    // Build a map of posts by date (posts can have both IG and FB content)
+    const postByDate = new Map<string, { post: PostDay; postId: string }>();
 
     for (const post of posts) {
+        // Skip unscheduled posts (null date) - CSV import only works with scheduled posts
+        if (!post.date) continue;
         const postId = getPostDocId(post);
-        // Each post can have both IG and FB content
-        postMap.set(buildKey("IG", post.date), { post, postId });
-        postMap.set(buildKey("FB", post.date), { post, postId });
+        postByDate.set(post.date, { post, postId });
     }
 
     for (const row of csvRows) {
         const key = buildKey(row.platform, row.date);
-        const postData = postMap.get(key);
+        const postData = postByDate.get(row.date);
 
         if (!postData) {
-            skipped.push(key);
+            // No existing post for this date - will create new
+            toCreate.push({
+                key,
+                postId: row.date, // Use date as doc ID for new posts
+                platform: row.platform,
+                date: row.date,
+                oldStarterText: "",
+                newStarterText: row.starterText,
+                oldText: "",
+                newText: row.postText,
+            });
             continue;
         }
 
         const { post, postId } = postData;
-        const oldText = row.platform === "IG"
+        const oldStarterText = post.starterText || "";
+        const oldCaption = row.platform === "IG"
             ? post.ai?.ig?.caption || ""
             : post.ai?.fb?.caption || "";
+        const oldHashtags = row.platform === "IG"
+            ? post.ai?.ig?.hashtags || []
+            : post.ai?.fb?.hashtags || [];
+        const oldText = buildPostText(oldCaption, oldHashtags);
 
-        matched.push({
+        toUpdate.push({
             key,
             postId,
             platform: row.platform,
             date: row.date,
+            oldStarterText,
+            newStarterText: row.starterText,
             oldText,
             newText: row.postText,
         });
@@ -294,8 +392,38 @@ export function validateImport(
 
     return {
         valid: true,
-        matched,
-        skipped,
+        toUpdate,
+        toCreate,
+    };
+}
+
+/**
+ * Parses postText back into caption and hashtags.
+ * Hashtags are identified by # prefix.
+ */
+export function parsePostText(postText: string): { caption: string; hashtags: string[] } {
+    const lines = postText.split("\n");
+    const captionLines: string[] = [];
+    const hashtags: string[] = [];
+
+    for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+
+        // Check if line is all hashtags
+        const words = trimmed.split(/\s+/);
+        const allHashtags = words.every(w => w.startsWith("#"));
+
+        if (allHashtags) {
+            hashtags.push(...words.filter(w => w.length > 1));
+        } else {
+            captionLines.push(trimmed);
+        }
+    }
+
+    return {
+        caption: captionLines.join("\n"),
+        hashtags,
     };
 }
 

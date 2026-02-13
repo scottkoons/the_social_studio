@@ -184,6 +184,8 @@ export default function CSVImport() {
     };
 
     const processFile = useCallback(async (file: File) => {
+        console.log("[CSVImport] processFile called with:", file.name, file.size, "bytes");
+
         if (!user || !workspaceId || workspaceLoading) {
             setStatus({
                 type: 'error',
@@ -217,6 +219,12 @@ export default function CSVImport() {
             header: true,
             skipEmptyLines: true,
             complete: async (results) => {
+                console.log("[CSVImport] CSV parsed:", {
+                    rowCount: results.data.length,
+                    fields: results.meta.fields,
+                    firstRow: results.data[0]
+                });
+
                 if (!currentWorkspaceId) {
                     setStatus({ type: 'error', message: "Workspace not available." });
                     setIsImporting(false);
@@ -328,6 +336,14 @@ export default function CSVImport() {
                     }
                 }
 
+                console.log("[CSVImport] Processing complete:", {
+                    newRows: newRows.length,
+                    duplicateRows: duplicateRows.length,
+                    skipped: countersRef.current.skipped,
+                    invalidDates: countersRef.current.invalidDates,
+                    dateErrors: dateErrorsRef.current
+                });
+
                 pendingImportRef.current = {
                     newRows,
                     duplicateRows,
@@ -335,11 +351,20 @@ export default function CSVImport() {
                 };
 
                 if (duplicateRows.length > 0) {
+                    console.log("[CSVImport] Showing duplicate modal for", duplicateRows.length, "duplicates");
                     setDuplicates(duplicateRows);
                     setCurrentDuplicateIndex(0);
                     setShowModal(true);
                     setIsImporting(false);
+                } else if (newRows.length === 0) {
+                    console.log("[CSVImport] No new rows to import");
+                    setStatus({
+                        type: 'warn',
+                        message: `No rows to import. ${countersRef.current.invalidDates} invalid dates, ${countersRef.current.skipped} skipped.`
+                    });
+                    setIsImporting(false);
                 } else {
+                    console.log("[CSVImport] Importing", newRows.length, "new rows");
                     await importNewRowsRef.current?.(newRows);
                     await processImageImportsRef.current?.();
                     finishImportRef.current?.(null);
@@ -353,9 +378,13 @@ export default function CSVImport() {
         });
     }, [user, workspaceId, workspaceLoading]);
 
-    const onDrop = useCallback((acceptedFiles: File[]) => {
+    const onDrop = useCallback((acceptedFiles: File[], rejectedFiles: unknown[]) => {
+        console.log("[CSVImport] onDrop called", { acceptedFiles, rejectedFiles });
         if (acceptedFiles.length > 0) {
             processFile(acceptedFiles[0]);
+        } else if (rejectedFiles.length > 0) {
+            console.log("[CSVImport] Files rejected:", rejectedFiles);
+            setStatus({ type: 'error', message: 'File type not accepted. Please use a .csv file.' });
         }
     }, [processFile]);
 
@@ -363,10 +392,15 @@ export default function CSVImport() {
         onDrop,
         accept: {
             'text/csv': ['.csv'],
+            'text/plain': ['.csv'],
+            'application/csv': ['.csv'],
             'application/vnd.ms-excel': ['.csv'],
         },
         multiple: false,
         disabled: !canImport || isImporting || showModal || importingImages,
+        noClick: false,
+        noDrag: false,
+        noDragEventsBubbling: true,
     });
 
     const isSkipError = (errorMessage: string): boolean => {

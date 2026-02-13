@@ -11,6 +11,9 @@ export function groupPostsByMonth(posts: PostDay[]): Map<string, PostDay[]> {
     const grouped = new Map<string, PostDay[]>();
 
     for (const post of posts) {
+        // Skip posts with null dates
+        if (!post.date) continue;
+
         // Parse the date and convert to Denver timezone to get accurate month
         const date = parseISO(post.date);
         const denverDate = toZonedTime(date, DENVER_TZ);
@@ -60,7 +63,9 @@ export function generateMonthGrid(monthKey: string, posts: PostDay[]): CalendarD
     // Create a map of posts by date for quick lookup
     const postsByDate = new Map<string, PostDay>();
     for (const post of posts) {
-        postsByDate.set(post.date, post);
+        if (post.date) {
+            postsByDate.set(post.date, post);
+        }
     }
 
     const days: CalendarDay[] = [];

@@ -9,6 +9,7 @@ import { doc, setDoc, serverTimestamp, getDoc } from "firebase/firestore";
 import { ref, uploadBytes, getDownloadURL } from "firebase/storage";
 import { generatePlatformPostingTimes } from "@/lib/postingTime";
 import { getTodayInDenver, isPastInDenver } from "@/lib/utils";
+import { optimizeImage } from "@/lib/imageOptimizer";
 import { format, addDays } from "date-fns";
 
 interface AddPostModalProps {
@@ -141,11 +142,13 @@ export default function AddPostModal({
         updatedAt: serverTimestamp(),
       };
 
-      // Upload image if provided
+      // Upload image if provided (compress first)
       if (imageFile) {
-        const storagePath = `assets/${workspaceId}/${date}/${imageFile.name}`;
+        const optimized = await optimizeImage(imageFile, imageFile.name);
+
+        const storagePath = `assets/${workspaceId}/${date}/${optimized.fileName}`;
         const storageRef = ref(storage, storagePath);
-        await uploadBytes(storageRef, imageFile);
+        await uploadBytes(storageRef, optimized.blob);
         const downloadUrl = await getDownloadURL(storageRef);
 
         // Create asset document
@@ -153,9 +156,9 @@ export default function AddPostModal({
         await setDoc(doc(db, "workspaces", workspaceId, "assets", assetId), {
           id: assetId,
           storagePath,
-          fileName: imageFile.name,
-          contentType: imageFile.type,
-          size: imageFile.size,
+          fileName: optimized.fileName,
+          contentType: "image/webp",
+          size: optimized.blob.size,
           downloadUrl,
           createdAt: serverTimestamp(),
           workspaceId,
