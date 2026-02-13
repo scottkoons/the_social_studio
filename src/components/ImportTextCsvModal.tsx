@@ -183,12 +183,6 @@ export default function ImportTextCsvModal({
         }
     };
 
-    const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-        await processFile(file);
-    };
-
     const handleApply = async () => {
         setIsApplying(true);
         setStep("applying");

@@ -23,6 +23,11 @@ const eslintConfig = defineConfig([
       // Disable overly strict setState-in-effect rule
       // This pattern is valid for syncing with external data sources (Firestore, localStorage)
       "react-hooks/set-state-in-effect": "off",
+      // Allow _prefixed variables to be unused (common convention for intentionally unused params)
+      "@typescript-eslint/no-unused-vars": ["warn", {
+        argsIgnorePattern: "^_",
+        varsIgnorePattern: "^_",
+      }],
     },
   },
 ]);

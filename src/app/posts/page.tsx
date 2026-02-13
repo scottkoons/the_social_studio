@@ -41,7 +41,7 @@ import {
   findScheduledPhotoUsage,
   splitPostsByScheduleStatus,
 } from "@/lib/stagingTray";
-import { Plus, Play, Download, Trash2, Sparkles, Loader2, FileText, Calendar, Upload, ChevronDown, Instagram, Facebook } from "lucide-react";
+import { Plus, Download, Trash2, Sparkles, Loader2, FileText, Calendar, Upload, ChevronDown, Instagram, Facebook } from "lucide-react";
 import { optimizeImage } from "@/lib/imageOptimizer";
 import PostsPdfPrintRoot from "@/components/PostsPdfPrintRoot";
 import CalendarPdfPrintRoot from "@/components/CalendarPdfPrintRoot";

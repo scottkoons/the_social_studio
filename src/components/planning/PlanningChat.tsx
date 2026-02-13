@@ -236,6 +236,7 @@ export function PlanningChat({
 
         // NO cleanup function here - we don't want to clear the timer on re-renders
         // The timer will be cleared by captureSnapshot or the hard timeout
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [currentHash, isSyncing]); // Only react to hash changes and sync state
 
     // Hard timeout fail-safe - ensures we never hang forever
@@ -257,6 +258,7 @@ export function PlanningChat({
                 syncTimeoutRef.current = null;
             }
         };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [isSyncing]); // Only start/clear timeout when sync state changes
 
     // Generate change summary (inline, no memo)
@@ -305,7 +307,7 @@ export function PlanningChat({
     const totalAttachmentOcrChars = attachmentsWithOcr.reduce((sum, a) => sum + (a.extractedText?.length || 0), 0);
     const totalPhotoOcrChars = photosWithOcr.reduce((sum, p) =>
         sum + (p.aiInference?.extractedText?.join("").length || 0), 0);
-    const totalOcrChars = totalAttachmentOcrChars + totalPhotoOcrChars;
+    const _totalOcrChars = totalAttachmentOcrChars + totalPhotoOcrChars;
     const totalOcrSources = attachmentsWithOcr.length + photosWithOcr.length;
 
     // Check if start button should be enabled

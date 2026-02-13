@@ -34,7 +34,7 @@ export default function StagingTray({
     onToggle,
     monthLabel,
     workspaceId,
-    onSchedulePost,
+    onSchedulePost: _onSchedulePost,
     onPostDrop,
     onVaultPhotoDrop,
     onClearTray,

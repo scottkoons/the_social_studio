@@ -30,7 +30,7 @@ export function PhotoVault({ monthId, hasDirection = false, hasAttachments = fal
         updateNote,
         deletePhoto,
         analyzePhoto,
-        analyzeAllPhotos,
+        analyzeAllPhotos: _analyzeAllPhotos,
         runSmartMatching,
         updatePhotoTopicOverride,
         updatePhotoOcrOverride,

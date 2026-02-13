@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useEffect } from "react";
+import { useState, useEffect } from "react";
 import {
     X,
     FileText,
@@ -89,6 +89,7 @@ function PhotoNoteEditor({ photo, photoIndex, onSave }: PhotoNoteEditorProps) {
             <div className="flex items-center justify-between px-3 py-2 bg-[var(--bg-secondary)] border-b border-[var(--border-primary)]">
                 <div className="flex items-center gap-2">
                     {photo.downloadUrl && (
+                        /* eslint-disable-next-line @next/next/no-img-element */
                         <img
                             src={photo.downloadUrl}
                             alt=""

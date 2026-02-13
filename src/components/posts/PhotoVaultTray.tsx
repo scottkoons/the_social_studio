@@ -286,6 +286,7 @@ function DraggablePhotoItem({ photo, isScheduled, scheduledDate }: DraggablePhot
             title={photo.note || photo.aiInference?.visionSummary || "Photo"}
         >
             {/* Thumbnail */}
+            {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
                 src={photo.downloadUrl}
                 alt={photo.note || "Photo"}

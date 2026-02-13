@@ -1,5 +1,5 @@
 import { db } from "@/lib/firebase";
-import { doc, getDoc, setDoc, deleteDoc, serverTimestamp, runTransaction, writeBatch } from "firebase/firestore";
+import { doc, getDoc, serverTimestamp, runTransaction, writeBatch } from "firebase/firestore";
 import { stripUndefined, getTodayInDenver } from "@/lib/utils";
 import { PostDay } from "@/lib/types";
 import { generatePlatformPostingTimesForDateChange } from "@/lib/postingTime";
@@ -36,6 +36,7 @@ export interface SwapUndoPayload {
 }
 
 // V4: No platform-specific options needed
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export interface SwapOrMoveOptions {
     // Reserved for future use
 }
@@ -171,7 +172,6 @@ async function executeSwap(
 
             // Prepare updated data for post A (moving to B's date)
             // Remove platform field if present (V4 cleanup)
-            // eslint-disable-next-line @typescript-eslint/no-unused-vars
             const { platform: _platformA, ...postADataClean } = postAData;
             const updatedDataA = stripUndefined({
                 ...postADataClean,
@@ -184,7 +184,6 @@ async function executeSwap(
             });
 
             // Prepare updated data for post B (moving to A's date)
-            // eslint-disable-next-line @typescript-eslint/no-unused-vars
             const { platform: _platformB, ...postBDataClean } = postBData;
             const updatedDataB = stripUndefined({
                 ...postBDataClean,

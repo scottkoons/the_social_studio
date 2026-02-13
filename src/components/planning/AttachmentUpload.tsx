@@ -23,7 +23,7 @@ export function AttachmentUpload({ monthId }: AttachmentUploadProps) {
     } = useAttachments({ monthId });
 
     const {
-        menuCatalogs,
+        menuCatalogs: _menuCatalogs,
         getMenuCatalogById,
         deleteMenuCatalog,
     } = useMenuCatalog({ monthId });

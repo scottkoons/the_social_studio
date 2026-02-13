@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Image from "next/image";
 import { X, Target, AlertTriangle, Calendar, Sparkles, ChevronDown, ChevronUp } from "lucide-react";
-import { PhotoVaultItem, Topic, TopicMatch } from "@/lib/types";
+import { PhotoVaultItem, Topic } from "@/lib/types";
 
 interface PhotoMatchPanelProps {
     photo: PhotoVaultItem;

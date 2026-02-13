@@ -166,7 +166,7 @@ export interface PlanningAction {
 }
 
 // Storage for assembling chunked responses
-let pendingChunks: Map<string, { parts: PlanningAction[]; totalParts: number }> = new Map();
+const pendingChunks: Map<string, { parts: PlanningAction[]; totalParts: number }> = new Map();
 
 /**
  * Clear pending chunks (call when starting new planning session)
@@ -365,7 +365,7 @@ function parseActionResponse(jsonStr: string): ProposedPost[] | null {
         try {
             parsed = JSON.parse(jsonStr);
             console.warn("[parseProposedPosts] Sanitization may have broken JSON, using original");
-        } catch (secondErr) {
+        } catch {
             lastParseError = {
                 type: "invalid_json",
                 message: `Planner returned invalid JSON: ${firstErr instanceof Error ? firstErr.message : "Parse error"}`,
@@ -609,7 +609,7 @@ function processPlacements(placements: ActionPlacement[], monthKey: string | und
  * V4: Simplified schema - only photoId, preferredDate, guidanceText
  * Enforces: each photoId once, each date once
  */
-function convertActionPlacements(placements: ActionPlacement[], monthKey?: string): ProposedPost[] | null {
+function convertActionPlacements(placements: ActionPlacement[], _monthKey?: string): ProposedPost[] | null {
     const posts: ProposedPost[] = [];
     let skippedCount = 0;
 

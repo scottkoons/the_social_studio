@@ -130,6 +130,7 @@ export default function VaultDropModal({
                     {/* Photo preview */}
                     {photoPreviewUrl && (
                         <div className="mb-4 flex justify-center">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
                             <img
                                 src={photoPreviewUrl}
                                 alt="Photo preview"
