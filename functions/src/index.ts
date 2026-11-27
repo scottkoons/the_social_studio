@@ -4612,32 +4612,21 @@ export const applyPlanToCalendar = onCall<ApplyPlanRequest>(
       .where("date", "<=", dateRange.end)
       .get();
 
+    // Track dates occupied by THIS batch (not existing posts — plan overwrites existing)
     const occupiedSet = new Set<string>();
-    const alreadyUsedPhotoIds = new Set<string>();
-    // Also track photoVaultItemIds for newer posts (in addition to assetIds)
-    const alreadyUsedPhotoVaultItemIds = new Set<string>();
+    // Track existing post dates so we know which are overwrites vs new
+    const existingPostDates = new Set<string>();
 
     for (const doc of existingPostsSnap.docs) {
       const data = doc.data();
-      // V4: One post per date - track occupied dates (not date+platform)
       if (data.date) {
-        occupiedSet.add(slotKey(data.date));
-      }
-      // Track photos already used in existing posts (by assetId - legacy)
-      if (data.imageAssetId) {
-        alreadyUsedPhotoIds.add(data.imageAssetId);
-      }
-      // Also track by photoVaultItemId for newer posts
-      if (data.photoVaultItemId) {
-        alreadyUsedPhotoVaultItemIds.add(data.photoVaultItemId);
+        existingPostDates.add(data.date);
       }
     }
 
-    console.log(`[ApplyPlan] Month ${monthId}: ${existingPostsSnap.size} existing posts, ${occupiedSet.size} occupied dates, ${alreadyUsedPhotoIds.size} assetIds used, ${alreadyUsedPhotoVaultItemIds.size} photoVaultItemIds used`);
+    console.log(`[ApplyPlan] Month ${monthId}: ${existingPostsSnap.size} existing posts, ${existingPostDates.size} existing dates (will be overwritten if targeted)`);
 
-    // 7a. FIRST load ALL photo vault items to get assetId mapping
-    // We need this BEFORE deduplication because alreadyUsedPhotoIds contains assetIds (from posts)
-    // but placements use photoVaultItemId (document IDs)
+    // 7a. Load photo vault items to get assetId mapping for batch deduplication
     const allPhotoVaultItemIds = placements
       .filter(p => p.photoVaultItemId)
       .map(p => p.photoVaultItemId!);
@@ -4661,38 +4650,18 @@ export const applyPlanToCalendar = onCall<ApplyPlanRequest>(
 
     console.log(`[ApplyPlan] Loaded ${Object.keys(photoVaultItems).length} photo vault items for ${placements.length} placements`);
 
-    // 7b. PHOTO UNIQUENESS ENFORCEMENT: Deduplicate placements
-    // CRITICAL: We check against alreadyUsedPhotoIds using the RESOLVED assetId, not photoVaultItemId
-    // alreadyUsedPhotoIds contains assetIds from existing posts (imageAssetId field)
-    // placements use photoVaultItemId which is the document ID
-    // Track BOTH to catch all duplicates (some photos may not have assetId yet)
-    const seenAssetIds = new Set<string>();           // Track assetIds in this batch
-    const seenPhotoVaultItemIds = new Set<string>();  // Track photoVaultItemIds in this batch
+    // 7b. BATCH DEDUPLICATION: Prevent same photo from being placed twice in one batch
+    // (Planning overwrites existing calendar posts, so we only check within this batch)
+    const seenAssetIds = new Set<string>();
+    const seenPhotoVaultItemIds = new Set<string>();
     const uniquePlacements: typeof placements = [];
     const skippedDuplicates: Array<{ photoId: string; assetId?: string; preferredDate: string; reason: string }> = [];
 
     for (const placement of placements) {
       const photoVaultItemId = placement.photoVaultItemId;
-      // Resolve the assetId from the photo vault item
       const assetId = photoVaultItemId ? photoVaultItems[photoVaultItemId]?.assetId : undefined;
 
-      // Check if this photo was already used in EXISTING posts this month
-      // Check BOTH assetId (legacy posts) AND photoVaultItemId (newer posts)
-      const isAlreadyUsed = (assetId && alreadyUsedPhotoIds.has(assetId)) ||
-                            (photoVaultItemId && alreadyUsedPhotoVaultItemIds.has(photoVaultItemId));
-      if (isAlreadyUsed) {
-        skippedDuplicates.push({
-          photoId: photoVaultItemId || "unknown",
-          assetId,
-          preferredDate: placement.preferredDate,
-          reason: "already_scheduled_this_month",
-        });
-        console.log(`[ApplyPlan] Skipping placement: photo ${photoVaultItemId} (assetId: ${assetId}) already scheduled this month`);
-        continue;
-      }
-
-      // Check if this photo was already used in THIS placement batch
-      // Track by BOTH assetId AND photoVaultItemId to catch all duplicates
+      // Only check for duplicates WITHIN this batch (not against existing calendar posts)
       const isDuplicateInBatch = (assetId && seenAssetIds.has(assetId)) ||
                                   (photoVaultItemId && seenPhotoVaultItemIds.has(photoVaultItemId));
       if (isDuplicateInBatch) {
@@ -4702,24 +4671,17 @@ export const applyPlanToCalendar = onCall<ApplyPlanRequest>(
           preferredDate: placement.preferredDate,
           reason: "duplicate_in_batch",
         });
-        console.log(`[ApplyPlan] Skipping placement: duplicate photo ${photoVaultItemId} (assetId: ${assetId}) in batch`);
+        console.log(`[ApplyPlan] Skipping placement: duplicate photo ${photoVaultItemId} in batch`);
         continue;
       }
 
-      // Track this photo as used in this batch (by both IDs)
-      if (assetId) {
-        seenAssetIds.add(assetId);
-      }
-      if (photoVaultItemId) {
-        seenPhotoVaultItemIds.add(photoVaultItemId);
-      }
+      if (assetId) seenAssetIds.add(assetId);
+      if (photoVaultItemId) seenPhotoVaultItemIds.add(photoVaultItemId);
       uniquePlacements.push(placement);
     }
 
     if (skippedDuplicates.length > 0) {
-      console.log(`[ApplyPlan] Skipped ${skippedDuplicates.length} duplicate photo placements`, {
-        skippedDuplicates,
-      });
+      console.log(`[ApplyPlan] Skipped ${skippedDuplicates.length} duplicate photos within batch`);
     }
 
     // 8. Sort placements: by priority (lower first), then by date
@@ -4752,11 +4714,11 @@ export const applyPlanToCalendar = onCall<ApplyPlanRequest>(
       let placementReason: string | undefined;
 
       if (!occupiedSet.has(preferredKey)) {
-        // Preferred date is available
+        // Preferred date is available (overwrites any existing post on this date)
         finalDate = placement.preferredDate;
         placementStatus = "placed";
       } else {
-        // Preferred date is occupied - try to find alternative
+        // Date already claimed by ANOTHER placement in this batch - find alternative
         finalDate = findNextAvailableDate({
           startDate: placement.preferredDate,
           allowedDates,
@@ -4773,7 +4735,7 @@ export const applyPlanToCalendar = onCall<ApplyPlanRequest>(
 
         if (finalDate) {
           placementStatus = "moved";
-          placementReason = `Moved from ${placement.preferredDate} to ${finalDate}`;
+          placementReason = `Moved from ${placement.preferredDate} to ${finalDate} (date claimed by another placement)`;
         } else {
           placementStatus = "unscheduled";
           placementReason = `No available dates in ${monthId}`;
@@ -4858,14 +4820,7 @@ export const applyPlanToCalendar = onCall<ApplyPlanRequest>(
       messageParts.push(`${unscheduled.length} could not be placed`);
     }
     if (skippedDuplicates.length > 0) {
-      const alreadyScheduled = skippedDuplicates.filter(d => d.reason === "already_scheduled_this_month").length;
-      const duplicateInBatch = skippedDuplicates.filter(d => d.reason === "duplicate_in_batch").length;
-      if (alreadyScheduled > 0) {
-        messageParts.push(`${alreadyScheduled} photo(s) already scheduled this month`);
-      }
-      if (duplicateInBatch > 0) {
-        messageParts.push(`${duplicateInBatch} duplicate photo(s) in request removed`);
-      }
+      messageParts.push(`${skippedDuplicates.length} duplicate photo(s) in batch removed`);
     }
 
     // Build response object
